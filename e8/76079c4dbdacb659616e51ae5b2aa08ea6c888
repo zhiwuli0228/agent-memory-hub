@@ -1,0 +1,22 @@
+connectors/tencent/README.md
+  h_119ac90e75796c 1-84
+connectors/tencent/pull-from-tencent.mjs
+  h_119ac90e75796c 1-213
+connectors/tencent/push-to-tencent.mjs
+  h_119ac90e75796c 1-99
+docs/01-architecture/decisions/ADR-0016-tencent-memorycore-connector.md
+  h_119ac90e75796c 1-45
+src/cli.ts
+  h_119ac90e75796c 221,794,892-908,1185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "e876079c4dbdacb659616e51ae5b2aa08ea6c888",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
