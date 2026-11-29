@@ -41,11 +41,17 @@ $cli = Join-Path $tool 'node_modules\agent-memory-hub\dist\cli.js'
 if (-not (Test-Path $cli)) { throw "memhub CLI not found at $cli" }
 
 Write-Host "== Initialize Bob hub at $HubRoot =="
-node $cli init --root $HubRoot | Out-Host
-node $cli sync init --root $HubRoot --remote 'memhub-bob:/srv/memhub/central.git' | Out-Host
-node $cli sync pull --root $HubRoot | Out-Host
-node $cli personal init --root $HubRoot --remote 'memhub-bob:/srv/memhub/personal/bob.git' | Out-Host
-node $cli personal sync --root $HubRoot | Out-Host
+function Invoke-Memhub([string[]]$MemhubArgs) {
+  $out = & node $cli @MemhubArgs 2>&1
+  $code = $LASTEXITCODE
+  $out | Out-Host
+  if ($code -ne 0) { throw "memhub failed (exit $code): $($MemhubArgs -join ' ')" }
+}
+Invoke-Memhub @('init', '--root', $HubRoot)
+Invoke-Memhub @('sync', 'init', '--root', $HubRoot, '--remote', 'memhub-bob:/srv/memhub/central.git')
+Invoke-Memhub @('sync', 'pull', '--root', $HubRoot)
+Invoke-Memhub @('personal', 'init', '--root', $HubRoot, '--remote', 'memhub-bob:/srv/memhub/personal/bob.git')
+Invoke-Memhub @('personal', 'sync', '--root', $HubRoot)
 
 Write-Host '== Verify department layer visibility =='
 node $cli search 'department status page' --root $HubRoot --json | Out-Host
