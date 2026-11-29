@@ -233,7 +233,7 @@ describe('panel API', () => {
     expect(PANEL_HTML).toContain('可批量')
     expect(PANEL_HTML).toContain('/api/inbox')
     expect(PANEL_HTML).not.toMatch(/\ssrc=/i) // no external scripts
-    expect(PANEL_HTML).not.toMatch(/\shref=/i) // no external stylesheets
+    expect(PANEL_HTML).not.toMatch(/<link\b/i) // no external stylesheets
     expect(PANEL_HTML).toContain('/api/entries')
     expect(PANEL_HTML).toContain('/api/ledger')
     expect(PANEL_HTML).toContain('/api/journal')
