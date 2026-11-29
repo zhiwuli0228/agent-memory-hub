@@ -1502,16 +1502,24 @@ function printHelp(): void {
 `)
 }
 
-/** Entry guard: run the loop only when invoked directly as the bin target. */
+/**
+ * Entry guard: run the loop when this module IS the invoked entry — either
+ * directly (`node dist/cli.js …`) or through the published `bin/memhub.js`
+ * launcher. The launcher sets `MEMHUB_CLI_LAUNCHED` because npm runs it as
+ * argv[1]; a path check alone made the installed `memhub` command exit 0 with
+ * no output (v0.1.57 regression). Bare `memhub` prints usage, so no argument
+ * count is required.
+ */
 const invokedDirectly =
-  process.argv[1] !== undefined &&
-  (import.meta.url === pathToFileURL(process.argv[1]).href ||
-    process.argv[1].replace(/\\/g, '/').endsWith('/dist/cli.js'))
+  process.env['MEMHUB_CLI_LAUNCHED'] === '1' ||
+  (process.argv[1] !== undefined &&
+    (import.meta.url === pathToFileURL(process.argv[1]).href ||
+      /[\\/](?:dist[\\/]cli|bin[\\/]memhub)\.js$/.test(process.argv[1])))
 
 /** Set when a command (hub) defers its work to an async continuation. */
 let pendingHubSync: Promise<number> | null = null
 
-if (invokedDirectly && process.argv.length > 2) {
+if (invokedDirectly) {
   const code = main(process.argv.slice(2))
   // TS narrows pendingHubSync to null here (assignment happens inside main);
   // cast through unknown so the async continuation still runs.
