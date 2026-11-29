@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { PANEL_HTML } from './panel.js'
 import { handleApi, type ApiState } from './server.js'
+import { readFederationRegistry } from '../core/federation-registry.js'
+import { syncOnce } from '../core/federation-runner.js'
 
 /**
  * HTTP adapter: thin node:http server delegating to the pure handleApi
@@ -63,6 +65,22 @@ export function startServer(state: ApiState, options?: ServeOptions): ReturnType
     void route(state, req, res, options)
   })
   server.listen(options?.port ?? 7777, options?.host ?? '127.0.0.1')
+  // Pull-only auto sync: local is the cache; remote is a supplement. Never
+  // resets a diverged local branch, and runs only when explicitly enabled.
+  let lastSyncAt = 0
+  const syncTimer = setInterval(() => {
+    try {
+      const registry = readFederationRegistry(state.hubRoot)
+      if (!registry.autoSync.enabled) return
+      if (Date.now() - lastSyncAt < registry.autoSync.intervalSeconds * 1000) return
+      lastSyncAt = Date.now()
+      syncOnce(state.hubRoot)
+    } catch {
+      // Network/SSH failure must not take the panel down; next tick retries.
+    }
+  }, 30_000)
+  syncTimer.unref?.()
+  server.on('close', () => clearInterval(syncTimer))
   return server
 }
 

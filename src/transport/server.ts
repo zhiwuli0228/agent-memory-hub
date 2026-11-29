@@ -31,6 +31,17 @@ import { analyzeCurate } from '../core/curate.js'
 import { federationStatus } from '../core/federation.js'
 import { configureFederation } from '../core/federation-config.js'
 import { isMemoryLayer, isMemoryRole, memoryLayer, memoryRole, roleForLayer } from '../core/layers.js'
+import {
+  addGroup,
+  deleteRemote,
+  listMaskedRemotes,
+  readFederationRegistry,
+  revealRemote,
+  saveAutoSync,
+  setActiveRemote,
+  upsertRemote,
+} from '../core/federation-registry.js'
+import { syncOnce } from '../core/federation-runner.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 
 /**
@@ -431,6 +442,46 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       }
       case 'GET /api/federation/status': {
         return ok(federationStatus(state.hubRoot))
+      }
+      case 'GET /api/federation/remotes': {
+        const registry = readFederationRegistry(state.hubRoot)
+        return ok({
+          groups: registry.groups,
+          remotes: listMaskedRemotes(state.hubRoot),
+          active: registry.active,
+          autoSync: registry.autoSync,
+        })
+      }
+      case 'POST /api/federation/remotes': {
+        const result = upsertRemote(state.hubRoot, {
+          ...(typeof body?.['id'] === 'string' ? { id: body['id'] } : {}),
+          name: String(body?.['name'] ?? ''),
+          url: String(body?.['url'] ?? ''),
+          role: String(body?.['role'] ?? 'backup') as 'central' | 'personal' | 'backup',
+          group: String(body?.['group'] ?? 'team'),
+          ...(typeof body?.['account'] === 'string' ? { account: body['account'] } : {}),
+          ...(typeof body?.['secret'] === 'string' ? { secret: body['secret'] } : {}),
+          ...(typeof body?.['sshKeyPath'] === 'string' ? { sshKeyPath: body['sshKeyPath'] } : {}),
+        })
+        if (!result.ok) return bad(400, result.error ?? 'remote save failed')
+        return ok({ remote: result.remote, remotes: listMaskedRemotes(state.hubRoot) })
+      }
+      case 'POST /api/federation/groups': {
+        const groups = addGroup(state.hubRoot, String(body?.['id'] ?? ''), String(body?.['name'] ?? ''))
+        return ok({ groups })
+      }
+      case 'POST /api/federation/auto-sync': {
+        const autoSync = saveAutoSync(state.hubRoot, {
+          ...(typeof body?.['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
+          ...(typeof body?.['intervalSeconds'] === 'number' ? { intervalSeconds: body['intervalSeconds'] } : {}),
+        })
+        return ok({ autoSync })
+      }
+      case 'POST /api/federation/sync': {
+        const result = syncOnce(state.hubRoot)
+        state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+        state.metrics = emptyMetrics(state.index)
+        return ok(result)
       }
       case 'POST /api/federation/config': {
         const centralUrl = typeof body?.['centralUrl'] === 'string' ? body['centralUrl'] : undefined
@@ -893,6 +944,31 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         state.metrics = emptyMetrics(state.index)
         return ok({ updated: updated.id, version: updated.version, layer: requestedLayer ?? memoryLayer(existing.frontmatter), git: autoCommit(state.hubRoot, `update: ${updated.id}@v${updated.version}`) })
       })
+    }
+    const remoteRevealMatch = /^\/api\/federation\/remotes\/([A-Za-z0-9-]+)\/reveal$/.exec(path)
+    if (remoteRevealMatch !== null && method === 'POST') {
+      const revealed = revealRemote(state.hubRoot, remoteRevealMatch[1] ?? '')
+      if (revealed === null) return bad(404, 'remote not found')
+      return ok(revealed)
+    }
+    const remoteActiveMatch = /^\/api\/federation\/remotes\/([A-Za-z0-9-]+)\/active$/.exec(path)
+    if (remoteActiveMatch !== null && method === 'POST') {
+      const id = remoteActiveMatch[1] ?? ''
+      const role = body?.['role'] === 'personal' ? 'personal' : 'central'
+      const registry = readFederationRegistry(state.hubRoot)
+      const remote = registry.remotes.find((r) => r.id === id)
+      if (!remote) return bad(404, 'remote not found')
+      const active = setActiveRemote(state.hubRoot, role, id)
+      if (!active.ok) return bad(400, active.error ?? 'active failed')
+      const applied = configureFederation(state.hubRoot, role === 'personal' ? { personalUrl: remote.url } : { centralUrl: remote.url })
+      if (!applied.ok) return bad(400, applied.error ?? 'apply failed')
+      return ok({ active: { role, id }, federation: applied.federation })
+    }
+    const remoteDeleteMatch = /^\/api\/federation\/remotes\/([A-Za-z0-9-]+)$/.exec(path)
+    if (remoteDeleteMatch !== null && method === 'DELETE') {
+      const deleted = deleteRemote(state.hubRoot, remoteDeleteMatch[1] ?? '')
+      if (!deleted) return bad(404, 'remote not found')
+      return ok({ deleted: remoteDeleteMatch[1] ?? '', remotes: listMaskedRemotes(state.hubRoot) })
     }
     return bad(404, `no route: ${method} ${path}`)
   } catch (error) {

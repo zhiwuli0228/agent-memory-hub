@@ -52,6 +52,19 @@ export { configureFederation } from './core/federation-config.js'
 export type { FederationConfigInput, FederationConfigResult } from './core/federation-config.js'
 export { memoryLayer, memoryRole, layerLabel, roleForLayer, isMemoryLayer, isMemoryRole, MEMORY_LAYERS, MEMORY_ROLES } from './core/layers.js'
 export type { MemoryLayer, MemoryRole } from './core/layers.js'
+export {
+  readFederationRegistry,
+  listMaskedRemotes,
+  revealRemote,
+  upsertRemote,
+  deleteRemote,
+  setActiveRemote,
+  saveAutoSync,
+  addGroup,
+} from './core/federation-registry.js'
+export type { FederationRegistry, FederationRemoteRecord, MaskedRemote, FederationAutoSync, RemoteRole } from './core/federation-registry.js'
+export { syncOnce } from './core/federation-runner.js'
+export type { FederationSyncResult } from './core/federation-runner.js'
 
 // Atomic writes
 export { atomicWrite } from './core/atomic.js'

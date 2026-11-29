@@ -1672,6 +1672,11 @@ function SettingsPane({ active }) {
   const [personalDraft, setPersonalDraft] = useState('');
   const [centralWebDraft, setCentralWebDraft] = useState('');
   const [savingFed, setSavingFed] = useState(false);
+  const [remoteData, setRemoteData] = useState({ groups: [], remotes: [], active: {}, autoSync: {} });
+  const [remoteForm, setRemoteForm] = useState({ name: '', url: '', role: 'central', group: 'team', account: '', secret: '', sshKeyPath: '' });
+  const [editingRemote, setEditingRemote] = useState(null);
+  const [groupName, setGroupName] = useState('');
+  const [savingRemote, setSavingRemote] = useState(false);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1683,9 +1688,10 @@ function SettingsPane({ active }) {
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
-    const [r, f] = await Promise.all([j('/api/host/root'), j('/api/federation/status')]);
+    const [r, f, rm] = await Promise.all([j('/api/host/root'), j('/api/federation/status'), j('/api/federation/remotes')]);
     if (!r.ok) { setState({ loading: false, err: { title: '根目录读取失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, info: null }); return; }
     setState({ loading: false, err: null, info: r.data });
+    if (rm.ok) setRemoteData(rm.data);
     if (f.ok) {
       setFederation(f.data);
       setCentralDraft(f.data?.central?.url ?? '');
@@ -1730,6 +1736,61 @@ function SettingsPane({ active }) {
     setPersonalDraft(r.data?.federation?.personal?.url ?? personalUrl);
     setCentralWebDraft(r.data?.federation?.centralWeb ?? centralWeb);
     toast(r.data?.renamedBackup ? '已保存；旧 GitHub origin 已改名为 backup' : '远程仓库配置已保存', 'ok');
+  };
+
+  const reloadRemotes = async () => {
+    const r = await j('/api/federation/remotes');
+    if (r.ok) setRemoteData(r.data);
+  };
+  const saveRemote = async () => {
+    if (!remoteForm.name.trim() || !remoteForm.url.trim()) { toast('名称和地址不能为空', 'err'); return; }
+    setSavingRemote(true);
+    const r = await j('/api/federation/remotes', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...remoteForm, ...(editingRemote ? { id: editingRemote } : {}) }),
+    });
+    setSavingRemote(false);
+    if (!r.ok) { toast('保存远程失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('远程仓库已保存', 'ok');
+    setRemoteForm({ name: '', url: '', role: 'central', group: remoteForm.group || 'team', account: '', secret: '', sshKeyPath: '' });
+    setEditingRemote(null);
+    reloadRemotes();
+  };
+  const editRemote = (remote) => {
+    setEditingRemote(remote.id);
+    setRemoteForm({ name: remote.name, url: remote.url, role: remote.role, group: remote.group, account: '', secret: '', sshKeyPath: remote.sshKeyPath ?? '' });
+  };
+  const copyCredential = async (id, field, label) => {
+    const r = await j('/api/federation/remotes/' + encodeURIComponent(id) + '/reveal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    if (!r.ok) { toast('读取凭据失败', 'err'); return; }
+    const value = r.data?.[field] ?? '';
+    if (!value) { toast(label + ' 未保存', 'err'); return; }
+    try { await navigator.clipboard.writeText(value); toast(label + ' 明文已复制', 'ok'); }
+    catch { toast('复制失败，请手动处理', 'err'); }
+  };
+  const activateRemote = async (id, role) => {
+    const r = await j('/api/federation/remotes/' + encodeURIComponent(id) + '/active', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role }) });
+    if (!r.ok) { toast('设为当前失败：' + (r.data?.error ?? ''), 'err'); return; }
+    toast('已设为当前' + (role === 'personal' ? '个人' : '中心') + '仓', 'ok');
+    reloadRemotes(); load();
+  };
+  const removeRemote = async (id) => {
+    if (!window.confirm('删除这个远程配置？已保存的凭据也会删除。')) return;
+    const r = await j('/api/federation/remotes/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'content-type': 'application/json' } });
+    if (!r.ok) { toast('删除失败', 'err'); return; }
+    toast('已删除', 'ok'); reloadRemotes();
+  };
+  const saveAuto = async (enabled, intervalSeconds) => {
+    const r = await j('/api/federation/auto-sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, intervalSeconds }) });
+    if (!r.ok) { toast('自动同步保存失败', 'err'); return; }
+    setRemoteData((d) => ({ ...d, autoSync: r.data.autoSync }));
+    toast(enabled ? '自动同步已开启' : '自动同步已关闭', 'ok');
+  };
+  const addRemoteGroup = async () => {
+    if (!groupName.trim()) { toast('请输入组名', 'err'); return; }
+    const r = await j('/api/federation/groups', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: groupName, name: groupName }) });
+    if (!r.ok) { toast('添加组失败', 'err'); return; }
+    setGroupName(''); reloadRemotes();
   };
 
   const copyRemote = async (text, label) => {
@@ -1843,7 +1904,61 @@ function SettingsPane({ active }) {
       </div>
 
       <div className="card">
-        <h3>在 DSH 里改 root</h3>
+        <h3>远程仓库与凭据</h3>
+        <div className="summary">集中保存远程地址、账号、Key 和组；列表只显示掩码，点「复制明文」才通过本机 API 取回明文。自动同步只做 pull，失败不覆盖本地。</div>
+        <div className="row" style=${{ margin: '8px 0', flexWrap: 'wrap' }}>
+          ${(remoteData.groups ?? []).map((g) => html`<span className="pill" key=${g.id}>${g.name}</span>`)}
+          <input type="text" value=${groupName} placeholder="新组名" onChange=${(e) => setGroupName(e.target.value)} style=${{ width: 120 }} />
+          <button onClick=${addRemoteGroup}>加组</button>
+        </div>
+        ${(remoteData.remotes ?? []).length === 0 ? html`<div className="hint">还没有保存任何远程仓库。</div>` : html`
+          <div className="fed-grid">
+            ${remoteData.remotes.map((r) => html`
+              <div className="fed-tier" key=${r.id}>
+                <div className="fed-head">
+                  <strong>${r.name}</strong>
+                  <span className="fed-badge">${r.role}</span>
+                  <span className="fed-badge">${r.group}</span>
+                  <button className="copybtn" onClick=${() => activateRemote(r.id, 'central')}>设为中心</button>
+                  <button className="copybtn" onClick=${() => activateRemote(r.id, 'personal')}>设为个人</button>
+                </div>
+                <div className="fed-url">${r.url}</div>
+                <div className="fed-meta">
+                  <span>账号 <b>${r.accountMasked || '（未保存）'}</b></span>
+                  <span>Key <b>${r.secretMasked || '（未保存）'}</b></span>
+                  ${r.sshKeyPath ? html`<span>SSH Key 路径 <b>${r.sshKeyPath}</b></span>` : null}
+                </div>
+                <div className="row" style=${{ marginTop: 6 }}>
+                  <button className="mini" onClick=${() => copyCredential(r.id, 'account', '账号')}>复制账号明文</button>
+                  <button className="mini" onClick=${() => copyCredential(r.id, 'secret', 'Key')}>复制 Key 明文</button>
+                  <button className="mini" onClick=${() => editRemote(r)}>编辑</button>
+                  <button className="mini danger" onClick=${() => removeRemote(r.id)}>删除</button>
+                </div>
+              </div>`)}
+          </div>`}
+        <h3 style=${{ marginTop: 14 }}>${editingRemote ? '编辑远程' : '新增远程'}</h3>
+        <div className="row" style=${{ flexWrap: 'wrap' }}>
+          <input type="text" placeholder="名称" value=${remoteForm.name} onChange=${(e) => setRemoteForm({ ...remoteForm, name: e.target.value })} />
+          <select value=${remoteForm.role} onChange=${(e) => setRemoteForm({ ...remoteForm, role: e.target.value })}>
+            <option value="central">中心仓</option><option value="personal">个人仓</option><option value="backup">备份</option>
+          </select>
+          <select value=${remoteForm.group} onChange=${(e) => setRemoteForm({ ...remoteForm, group: e.target.value })}>
+            ${(remoteData.groups ?? []).map((g) => html`<option value=${g.id} key=${g.id}>${g.name}</option>`)}
+          </select>
+        </div>
+        <div className="row"><input className="grow" type="text" placeholder="仓库地址，如 memhub-lizhiwu:/srv/memhub/central.git" value=${remoteForm.url} onChange=${(e) => setRemoteForm({ ...remoteForm, url: e.target.value })} /></div>
+        <div className="row"><input className="grow" type="text" placeholder="账号（保存后掩码显示）" value=${remoteForm.account} onChange=${(e) => setRemoteForm({ ...remoteForm, account: e.target.value })} /></div>
+        <div className="row"><input className="grow" type="text" placeholder="Key / token（保存后掩码显示，可复制明文）" value=${remoteForm.secret} onChange=${(e) => setRemoteForm({ ...remoteForm, secret: e.target.value })} /></div>
+        <div className="row"><input className="grow" type="text" placeholder="SSH 私钥路径（可选，不保存私钥内容）" value=${remoteForm.sshKeyPath} onChange=${(e) => setRemoteForm({ ...remoteForm, sshKeyPath: e.target.value })} /></div>
+        <div className="row"><button className="primary" onClick=${saveRemote} disabled=${savingRemote}>${savingRemote ? '保存中…' : '保存远程'}</button>${editingRemote ? html`<button onClick=${() => { setEditingRemote(null); setRemoteForm({ name: '', url: '', role: 'central', group: 'team', account: '', secret: '', sshKeyPath: '' }); }}>取消编辑</button>` : null}</div>
+        <div className="fed-server" style=${{ marginTop: 14 }}>
+          <b>自动同步</b>：每 ${remoteData.autoSync?.intervalSeconds ?? 300} 秒 pull 一次。
+          <button style=${{ marginLeft: 8 }} onClick=${() => saveAuto(!(remoteData.autoSync?.enabled === true), remoteData.autoSync?.intervalSeconds ?? 300)}>${remoteData.autoSync?.enabled ? '关闭自动同步' : '开启自动同步'}</button>
+          <button style=${{ marginLeft: 6 }} onClick=${async () => { const r = await j('/api/federation/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); if (r.ok) { toast(r.data.ok ? '同步完成' : '同步有失败，见详情', r.data.ok ? 'ok' : 'err'); load(); } else toast('同步失败', 'err'); }}>立即同步</button>
+        </div>
+      </div>
+
+
         <div className="summary">DSH → Settings → Plugins → Agent Memory Hub（bundle）→「记忆中枢」插件行 →「配置」。这里的 root 与上面是同一个值；DSH 中改完会重载插件。</div>
       </div>
 

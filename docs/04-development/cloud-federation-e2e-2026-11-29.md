@@ -144,8 +144,9 @@ alicePrivateHidden=true / centralHasNoPersonalState=true`，证明脚本本身�
 - **单中心 + 每人个人仓**的三级链路已在云服 + 本机跑通；
 - 团队层可见性（默认不可见、`--team` 可见）与个人层物理隔离通过；
 - 双仓方案被证伪并记录在 ADR-0034；
-- 测试：core 275、host 26；
+- 测试：core 277、host 26；
 - 独立电脑是剩余验收项，不能宣称三机全部完成。
+
 
 
 
