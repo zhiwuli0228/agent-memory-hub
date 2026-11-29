@@ -4,7 +4,7 @@ import { atomicWrite } from './atomic.js'
 import { ErrorCode, HubError } from './errors.js'
 import { readExtractState, writeExtractState } from './extract.js'
 import { appendLedger, ledgerPath, readLedger } from './ledger.js'
-import { deprecateEntry, getEntry, listProposals, restoreEntry } from './store.js'
+import { deprecateEntry, getEntry, isProposalDeferred, listProposals, restoreEntry } from './store.js'
 
 /**
  * Scheduled distillation: configuration + run records (ADR-0031).
@@ -761,6 +761,7 @@ export function pendingDistillByRun(root: string): Map<string, number> {
   const counts = new Map<string, number>()
   for (const proposal of listProposals(root)) {
     if (proposal.frontmatter.extra['origin'] !== 'distill') continue
+    if (isProposalDeferred(proposal)) continue
     const runId = proposal.frontmatter.extra['origin_id']
     if (typeof runId !== 'string' || runId === '') continue
     counts.set(runId, (counts.get(runId) ?? 0) + 1)

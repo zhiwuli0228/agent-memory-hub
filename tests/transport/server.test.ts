@@ -97,9 +97,9 @@ describe('panel API', () => {
 
     const all = handleApi(state, 'GET', '/api/inbox').body as {
       proposals: Array<{ id: string; queue: string; origin: string | null; originId: string | null }>
-      queues: { inbox: number; distill: number }
+      queues: { inbox: number; distill: number; deferred: number }
     }
-    expect(all.queues).toEqual({ inbox: 1, distill: 1 })
+    expect(all.queues).toEqual({ inbox: 1, distill: 1, deferred: 0 })
     expect(all.proposals.find((p) => p.id === distillId)?.queue).toBe('distill')
     expect(all.proposals.find((p) => p.id === distillId)?.originId).toBe('RUN-20261129-0900-abcd')
 

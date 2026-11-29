@@ -140,3 +140,31 @@ L1；批准后 L1 仍留在知识库里与 L2 竞争检索，形成"蒸馏了但
 
 **后果**：蒸馏审核从"看一段引文猜来源"变成"看明确的 L1 清单"；批准即减负，
 回退可精确恢复；不改变"人批准才入库"的不变量。
+
+## 9. 待确认状态（deferred）：参考材料，不是知识（2026-11-29 追加）
+
+**问题**：审核只有"批准/拒绝"两态，但很多提案既不够格入库，也不该扔掉（证据不足、
+需要观察、暂时不确定）。直接拒绝会丢失后续蒸馏可借鉴的上下文；直接批准会污染知识库。
+
+**决策**：
+
+- **三态审核**：`open`（待审）/ `deferred`（待确认）/ 批准或拒绝。deferred 不改变
+  proposal 的 `candidate` 契约状态，而是在 frontmatter extra 写 `review_state: deferred`
+  + `defer_reason` / `defer_until`，保持与旧宿主的格式兼容。
+- **不进入核心**：deferred 提案保留在 `pending/`，但**排除**在即时收件箱、蒸馏审核队列、
+  curate 计数、队列压力之外；不会被 `memory_search` 当作知识（它本来就不是 accepted）。
+- **作为参考进入蒸馏**：`extract material` 增加 `deferred: [{id,type,title,summary,
+  origin,reason,until,sourceRefs}]`，instruction 明确 **REFERENCE ONLY**：可用于避免
+  重复/补全上下文，不得当作事实或原样重提。
+- **可逆**：`memhub inbox reopen <PRO>` / `POST /api/inbox/:id/reopen` 回到待审；
+  `memhub inbox defer ... --until` 可带上复核时间；所有动作记账本
+  `proposal.deferred` / `proposal.reopened`。
+- **入口**：面板新增「待确认」一级页签；即时收件箱与蒸馏审核卡片都有「待确认」按钮；
+  CLI `memhub inbox defer|reopen|list --deferred`。
+
+**为什么不是 rejected**：rejected 是终态（文件移除，只留账本），deferred 是暂存
+（文件保留，后续可再审）。**为什么不是 approved**：deferred 没有经过证据/质量闸门，
+只能作参考，不能进入检索与注入。
+
+**后果**：审核不再被迫二选一；不确定的候选有归处，且不会污染核心知识；后续蒸馏可以
+借鉴但不会复用为事实。

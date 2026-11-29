@@ -14,6 +14,7 @@ import {
   startRunRecord,
 } from '../core/distill.js'
 import { listProposals } from '../core/store.js'
+import { isProposalDeferred } from '../core/store.js'
 
 /**
  * One shared implementation of the `memory_distill` tool actions.
@@ -52,7 +53,7 @@ function withLock<T>(root: string, fn: () => T): T {
 
 function queueItems(root: string): Array<Record<string, unknown>> {
   return listProposals(root)
-    .filter((p) => p.frontmatter.extra['origin'] === 'distill')
+    .filter((p) => p.frontmatter.extra['origin'] === 'distill' && !isProposalDeferred(p))
     .map((p) => ({
       id: p.id,
       type: p.frontmatter.type,
@@ -67,12 +68,20 @@ function queueItems(root: string): Array<Record<string, unknown>> {
 function statusPayload(root: string): Record<string, unknown> {
   closeReviewedRuns(root)
   const queue = queueItems(root)
+  const deferred = listProposals(root)
+    .filter((p) => p.frontmatter.extra['origin'] === 'distill' && isProposalDeferred(p))
+    .map((p) => ({
+      id: p.id,
+      title: p.frontmatter.title,
+      reason: typeof p.frontmatter.extra['defer_reason'] === 'string' ? p.frontmatter.extra['defer_reason'] : '',
+      until: typeof p.frontmatter.extra['defer_until'] === 'string' ? p.frontmatter.extra['defer_until'] : null,
+    }))
   const watermark = readExtractState(root).lastExtractedAt
   const status = computeDistillStatus(root, {
     queueDepth: queue.length,
     newEventCount: countLedgerEventsSince(root, watermark),
   })
-  return { ...status, queue }
+  return { ...status, queue, deferred, deferredDepth: deferred.length }
 }
 
 function groups(root: string): Array<Record<string, unknown>> {

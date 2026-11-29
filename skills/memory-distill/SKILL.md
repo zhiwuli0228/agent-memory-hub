@@ -27,7 +27,7 @@ description: 定时/批量把会话与事件流蒸馏成可复用的长期记忆
 3. **负向清单优先**：不抽「可从代码/文档推导的」「一次性的临时状态」「敏感信息」「没有证据的推测」「已存在的条目」。
 4. **去环境细节**：具体参数→占位符，per-env 细节→单独章节。
 5. **类型决定审核等级**：`decision`/`constraint`/`api-catalog` 逐条审批；其余可批量。
-6. **不重复提交**：材料里给了既有条目与待审标题，先查重再提。
+6. **不重复提交**：材料里给了既有条目、待审标题与 `deferred`（待确认参考）；先查重再提，deferred 只能借鉴、不能当事实或原样重提。
 7. **水位只在提交成功后推进**：中途失败不要 `distill run finish`，宁可重跑。
 
 ## 面板配置（由 `memory_distill config` 读取，不要自己猜默认值）
@@ -106,8 +106,10 @@ memory_distill({ action: "start", trigger: "schedule" })
 memory_distill({ action: "material" })
 ```
 
-产出 JSON：`ledgerEvents`（增量事件，已按 `window.maxHours/maxEvents` 截断）、`entries`（已入库条目）、`pendingTitles`（待审标题）、`since`、`now`、`instruction`（含 scope/阈值/模型）。
+产出 JSON：`ledgerEvents`（增量事件，已按 `window.maxHours/maxEvents` 截断）、`entries`（已入库条目）、`pendingTitles`（待审标题）、`deferred`（待确认提案，**仅参考**）、`since`、`now`、`instruction`（含 scope/阈值/模型）。
 **这一步是只读的**，同一窗口重复取应当一致（除 `now`）。
+
+`deferred` 是「待确认」的参考材料：它不是 accepted 知识，不能当事实写进新提案，也不要把它的标题/结论原样再提一次；可以用它避免重复、补全上下文。审核时点「待确认」会把它留在待确认页，不进入核心知识。
 
 CLI 等价：`memhub extract material --root <hub>`（外部调度器用）。
 

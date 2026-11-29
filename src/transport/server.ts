@@ -4,7 +4,7 @@ import { ErrorCode, HubError } from '../core/errors.js'
 import { readHubConfig } from '../core/hub.js'
 import { appendLedger, ledgerPath, readSequences, writeSequences } from '../core/ledger.js'
 import { acquireLock, assertFencing, lockInfo, releaseLock } from '../core/lock.js'
-import { commitKnowledge, commitProposal, createProposal, deprecateEntry, getEntry, hardDeleteEntry, listEntries, listProposals, restoreEntry } from '../core/store.js'
+import { commitKnowledge, commitProposal, createProposal, deferProposal, deprecateEntry, getEntry, hardDeleteEntry, isProposalDeferred, listEntries, listProposals, reopenProposal, restoreEntry } from '../core/store.js'
 import {
   DISTILL_PROMPT_VERSION,
   closeReviewedRuns,
@@ -231,7 +231,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         // ADR-0031: one call backs the whole 蒸馏 tab — schedule config, next
         // trigger, last run, run history and the two silent-failure signals.
         closeReviewedRuns(state.hubRoot)
-        const pendingDistill = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill')
+        const pendingDistill = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill' && !isProposalDeferred(p))
+        const deferredDistill = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill' && isProposalDeferred(p)).length
         const watermark = readExtractState(state.hubRoot).lastExtractedAt
         const status = computeDistillStatus(state.hubRoot, {
           queueDepth: pendingDistill.length,
@@ -242,6 +243,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           runs: listRuns(state.hubRoot, 20),
           promptVersion: DISTILL_PROMPT_VERSION,
           capabilities: state.capabilities ?? null,
+          deferredDepth: deferredDistill,
         })
       }
       case 'GET /api/distill/curate': {
@@ -322,7 +324,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       case 'GET /api/distill/queue': {
         // The second review queue: only distill-origin proposals, grouped by run.
         closeReviewedRuns(state.hubRoot)
-        const all = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill')
+        const all = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill' && !isProposalDeferred(p))
+        const deferredTotal = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill' && isProposalDeferred(p)).length
         const grouped: Record<string, Array<Record<string, unknown>>> = {}
         for (const p of all) {
           const runId = typeof p.frontmatter.extra['origin_id'] === 'string' ? (p.frontmatter.extra['origin_id'] as string) : '(no-run)'
@@ -344,7 +347,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         }
         const batches = Object.entries(grouped).map(([runId, items]) => ({ runId, items, run: readRun(state.hubRoot, runId) }))
         batches.sort((a, b) => ((a.run?.startedAt ?? '') < (b.run?.startedAt ?? '') ? 1 : -1))
-        return ok({ total: all.length, batches })
+        return ok({ total: all.length, deferredTotal, batches })
       }
       case 'POST /api/distill/rollback': {
         // Undo source retirement for one distilled entry. Append-only: both
@@ -372,6 +375,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const proposals = listProposals(state.hubRoot).map((p) => {
           const origin = typeof p.frontmatter.extra['origin'] === 'string' ? (p.frontmatter.extra['origin'] as string) : null
           const originId = typeof p.frontmatter.extra['origin_id'] === 'string' ? (p.frontmatter.extra['origin_id'] as string) : null
+          const deferred = isProposalDeferred(p)
           return {
             id: p.id,
             type: p.frontmatter.type,
@@ -383,18 +387,28 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
             path: p.path,
             origin,
             originId,
-            queue: origin === 'distill' ? 'distill' : 'inbox',
+            reviewState: deferred ? 'deferred' : 'open',
+            deferReason: typeof p.frontmatter.extra['defer_reason'] === 'string' ? (p.frontmatter.extra['defer_reason'] as string) : '',
+            deferUntil: typeof p.frontmatter.extra['defer_until'] === 'string' ? (p.frontmatter.extra['defer_until'] as string) : null,
+            sourceRefs: typeof p.frontmatter.extra['source_refs'] === 'string' ? (p.frontmatter.extra['source_refs'] as string) : '',
+            queue: deferred ? 'deferred' : origin === 'distill' ? 'distill' : 'inbox',
           }
         })
         const byDomain = typeof domainFilter === 'string' && domainFilter !== '' ? proposals.filter((p) => p.domain === domainFilter) : proposals
-        const filtered = queueFilter === 'distill' || queueFilter === 'inbox' ? byDomain.filter((p) => p.queue === queueFilter) : byDomain
+        const filtered = queueFilter === 'distill' || queueFilter === 'inbox' || queueFilter === 'deferred'
+          ? byDomain.filter((p) => p.queue === queueFilter)
+          : byDomain
         const groups: Record<string, number> = {}
         for (const p of proposals) {
           const key = p.domain ?? '(no-domain)'
           groups[key] = (groups[key] ?? 0) + 1
         }
-        const queues = { inbox: 0, distill: 0 }
-        for (const p of proposals) queues[p.queue === 'distill' ? 'distill' : 'inbox'] += 1
+        const queues = { inbox: 0, distill: 0, deferred: 0 }
+        for (const p of proposals) {
+          if (p.queue === 'distill') queues.distill += 1
+          else if (p.queue === 'deferred') queues.deferred += 1
+          else queues.inbox += 1
+        }
         return ok({ proposals: filtered, groups, total: proposals.length, queues })
       }
       case 'GET /api/search': {
@@ -563,6 +577,26 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       }
       return ok({ rejected: rejected.length, ids: rejected })
     }
+    const deferMatch = /^\/api\/inbox\/([A-Za-z0-9-]+)\/defer$/.exec(path)
+    if (deferMatch !== null && method === 'POST') {
+      return deferByIds(state, [deferMatch[1] ?? ''], body)
+    }
+    const batchDeferMatch = /^\/api\/inbox\/defer$/.exec(path)
+    if (batchDeferMatch !== null && method === 'POST') {
+      const ids = body?.['ids']
+      if (!Array.isArray(ids) || ids.length === 0) return bad(400, 'ids array is required for batch defer')
+      return deferByIds(state, ids.map(String), body)
+    }
+    const reopenMatch = /^\/api\/inbox\/([A-Za-z0-9-]+)\/reopen$/.exec(path)
+    if (reopenMatch !== null && method === 'POST') {
+      return reopenByIds(state, [reopenMatch[1] ?? ''])
+    }
+    const batchReopenMatch = /^\/api\/inbox\/reopen$/.exec(path)
+    if (batchReopenMatch !== null && method === 'POST') {
+      const ids = body?.['ids']
+      if (!Array.isArray(ids) || ids.length === 0) return bad(400, 'ids array is required for batch reopen')
+      return reopenByIds(state, ids.map(String))
+    }
     const entryMatch = /^\/api\/entries\/([A-Za-z0-9-]+)$/.exec(path)
     if (entryMatch !== null && method === 'GET') {
       const entry = getEntry(state.hubRoot, entryMatch[1] ?? '')
@@ -650,6 +684,44 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
     }
     return bad(500, error instanceof Error ? error.message : String(error))
   }
+}
+
+function deferByIds(state: ApiState, ids: string[], body?: Record<string, unknown>): ApiResponse {
+  const reason = typeof body?.['reason'] === 'string' && body['reason'] !== '' ? body['reason'] : '待确认（面板标记）'
+  const until = typeof body?.['until'] === 'string' && body['until'] !== '' ? body['until'] : undefined
+  return withWriteLock(state.hubRoot, () => {
+    const results: Array<{ proposalId: string; deferred?: true; error?: string }> = []
+    for (const id of ids) {
+      try {
+        deferProposal(state.hubRoot, id, reason, {
+          appendLedger: (root, record) => appendLedger(ledgerPath(root), record),
+        }, { ...(until !== undefined ? { until } : {}), actor: 'panel' })
+        results.push({ proposalId: id, deferred: true })
+      } catch (error) {
+        results.push({ proposalId: id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    const failed = results.filter((r) => r.error !== undefined)
+    return { status: failed.length === 0 ? 200 : 207, body: { deferred: results.length - failed.length, results } }
+  })
+}
+
+function reopenByIds(state: ApiState, ids: string[]): ApiResponse {
+  return withWriteLock(state.hubRoot, () => {
+    const results: Array<{ proposalId: string; reopened?: true; error?: string }> = []
+    for (const id of ids) {
+      try {
+        reopenProposal(state.hubRoot, id, {
+          appendLedger: (root, record) => appendLedger(ledgerPath(root), record),
+        })
+        results.push({ proposalId: id, reopened: true })
+      } catch (error) {
+        results.push({ proposalId: id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    const failed = results.filter((r) => r.error !== undefined)
+    return { status: failed.length === 0 ? 200 : 207, body: { reopened: results.length - failed.length, results } }
+  })
 }
 
 function approve(state: ApiState, ids: string[], body?: Record<string, unknown>): ApiResponse {

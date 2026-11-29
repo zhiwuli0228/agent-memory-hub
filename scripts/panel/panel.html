@@ -410,7 +410,7 @@ function MemoryPane({ navCount }) {
     // ADR-0031: the instant inbox and the distillation queue are SEPARATE
     // review surfaces (different context, different volume). This pane only
     // owns instant-origin proposals; distill ones live in 蒸馏审核.
-    const proposals = ib.ok ? (ib.data.proposals ?? []).filter((p) => p.queue !== 'distill') : [];
+    const proposals = ib.ok ? (ib.data.proposals ?? []).filter((p) => p.queue !== 'distill' && p.reviewState !== 'deferred') : [];
     setPending(proposals);
     setEntries(en.ok ? (en.data.entries ?? []) : []);
     setLoading(false);
@@ -436,6 +436,14 @@ function MemoryPane({ navCount }) {
     const r = await j('/api/inbox/' + id + '/reject', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     if (!r.ok) toast('拒绝失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err');
     else toast('已拒绝 ' + id, 'ok');
+    refresh();
+  };
+  const deferOne = async (id) => {
+    const reason = window.prompt('标记为「待确认」的原因（可留空；它只作蒸馏参考，不进入核心知识）：', '待确认');
+    if (reason === null) return;
+    const r = await j('/api/inbox/' + id + '/defer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason }) });
+    if (!r.ok) toast('标记失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err');
+    else toast('已标记为待确认 ' + id, 'ok');
     refresh();
   };
 
@@ -626,6 +634,7 @@ function MemoryPane({ navCount }) {
               ${it.summary ? html`<div className="summary">${it.summary}</div>` : null}
               <div className="row">
                 <button className="primary" onClick=${() => approveOne(it.id)}>批准</button>
+                <button onClick=${() => deferOne(it.id)} title="保留为参考材料，不进入核心知识">待确认</button>
                 <button className="danger" onClick=${() => rejectOne(it.id)}>拒绝</button>
               </div>
             </div>
@@ -853,6 +862,7 @@ function DistillPane() {
         <span>下次触发 <b>${fmtTime(d.nextAt)}</b></span>
         <span>现在 <b>${d.due ? '该跑了' : '不跑'}</b></span>
         <span>待蒸馏审核 <b>${d.queueDepth ?? 0}</b></span>
+        <span>待确认 <b>${d.deferredDepth ?? 0}</b></span>
         <span>连续零产出 <b>${d.zeroOutputStreak ?? 0}</b></span>
       </div>
 
@@ -1109,6 +1119,14 @@ function DistillReviewPane({ navCount }) {
     setReason('');
     load();
   };
+  const deferOne = async (id) => {
+    const why = window.prompt('标记为「待确认」的原因（它只作蒸馏参考，不进入核心知识）：', '待确认');
+    if (why === null) return;
+    const r = await j('/api/inbox/' + id + '/defer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: why }) });
+    if (!r.ok) { toast('标记失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已标记为待确认 ' + id, 'ok');
+    load();
+  };
 
   if (state.loading && state.batches.length === 0) return html`<${Loading} />`;
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
@@ -1184,6 +1202,11 @@ function DistillReviewPane({ navCount }) {
                         ${it.derivedFrom?.length ? html`<div className="evidence">
                           被蒸馏来源：${it.derivedFrom.map((s) => html`<span className=${'pill ' + (s.status === 'accepted' ? '' : 'domain')} key=${s.id} title=${s.summary ?? ''}>${s.id} ${s.title}（${s.status}）</span>`)}
                         </div>` : null}
+                        <div className="row" style=${{ marginTop: 8 }}>
+                          <button className="mini" onClick=${() => approveIds([it.id], '单条')}>批准</button>
+                          <button className="mini" onClick=${() => deferOne(it.id)} title="保留为蒸馏参考，不进入核心知识">待确认</button>
+                          <button className="mini" onClick=${() => rejectIds([it.id])}>拒绝</button>
+                        </div>
                       </div>
                     </div>
                   </div>`)}
@@ -1220,6 +1243,11 @@ function DistillReviewPane({ navCount }) {
                         ${it.derivedFrom?.length ? html`<div className="evidence">
                           被蒸馏来源：${it.derivedFrom.map((s) => html`<span className=${'pill ' + (s.status === 'accepted' ? '' : 'domain')} key=${s.id} title=${s.summary ?? ''}>${s.id} ${s.title}（${s.status}）</span>`)}
                         </div>` : null}
+                        <div className="row" style=${{ marginTop: 8 }}>
+                          <button className="mini" onClick=${() => approveIds([it.id], '单条')}>批准</button>
+                          <button className="mini" onClick=${() => deferOne(it.id)} title="保留为蒸馏参考，不进入核心知识">待确认</button>
+                          <button className="mini" onClick=${() => rejectIds([it.id])}>拒绝</button>
+                        </div>
                       </div>
                     </div>
                   </div>`)}
@@ -1232,15 +1260,123 @@ function DistillReviewPane({ navCount }) {
     </div>`;
 }
 
+// ---- 待确认（deferred，参考材料而非知识）-----------------------------------
+function DeferredPane({ navCount }) {
+  const [state, setState] = useState({ loading: true, err: null, items: [] });
+  const [retireSources, setRetireSources] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const toast = (msg, kind) => {
+    const el = document.createElement('div');
+    el.className = 'toast ' + (kind === 'err' ? 'err' : 'ok');
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3600);
+  };
+
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true }));
+    const r = await j('/api/inbox?queue=deferred');
+    if (!r.ok) { setState({ loading: false, err: { title: '待确认队列加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, items: [] }); return; }
+    const items = r.data.proposals ?? [];
+    setState({ loading: false, err: null, items });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (navCount) navCount(state.items.length); }, [state.items.length, navCount]);
+
+  const act = async (id, action) => {
+    setBusy(true);
+    const r = await j('/api/inbox/' + id + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    setBusy(false);
+    if (!r.ok) { toast((action === 'reopen' ? '恢复' : '操作') + '失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast(action === 'reopen' ? '已恢复待审 ' + id : '已' + (action === 'reject' ? '拒绝' : '批准') + ' ' + id, 'ok');
+    load();
+  };
+  const approve = async (id) => {
+    setBusy(true);
+    const r = await j('/api/inbox/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: [id], retireSources }) });
+    setBusy(false);
+    if (!r.ok) { toast('批准失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    const retired = (r.data?.results ?? []).reduce((n, row) => n + (row.retiredSources?.length ?? 0), 0);
+    toast('已批准 ' + id + (retired > 0 ? `，同步废弃 ${retired} 条来源` : ''), 'ok');
+    load();
+  };
+  const reject = async (id) => {
+    if (!window.confirm('拒绝并移出待确认队列：' + id + '？')) return;
+    act(id, 'reject');
+  };
+
+  if (state.loading && state.items.length === 0) return html`<${Loading} />`;
+  if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
+  if (state.items.length === 0) {
+    return html`<${Empty} icon="🕓" text="没有待确认的提案。审核时点「待确认」会把提案留在这里：它不是核心知识，只作后续蒸馏的参考材料。" />`;
+  }
+
+  return html`
+    <div>
+      <div className="statline">
+        <span>待确认 <b>${state.items.length}</b></span>
+        <span>说明 <b>参考材料，不进入检索/核心知识</b></span>
+      </div>
+      <div className="batchbar">
+        <label style=${{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-dim)', cursor: 'pointer' }}>
+          <input type="checkbox" checked=${retireSources} onChange=${(e) => setRetireSources(e.target.checked)} />
+          批准时同步废弃被蒸馏来源
+        </label>
+        <button className="ghost" onClick=${load} disabled=${busy}>刷新</button>
+      </div>
+      ${state.items.map((it) => html`
+        <div className="card" key=${it.id}>
+          <div className="head">
+            <div className="body">
+              <h3>${it.title}</h3>
+              <div className="meta">
+                <span className="pill">${it.id}</span>
+                <span className="pill type">${typeLabel(it.type)}</span>
+                <span className="pill">${it.origin === 'distill' ? '蒸馏' : '即时'}</span>
+                <span className="pill domain">待确认</span>
+              </div>
+              ${it.summary ? html`<div className="summary">${it.summary}</div>` : null}
+              ${it.deferReason ? html`<div className="evidence">原因：${it.deferReason}${it.deferUntil ? ' · 截止 ' + it.deferUntil : ''}</div>` : null}
+              ${it.sourceRefs ? html`<div className="evidence">证据：${it.sourceRefs}</div>` : null}
+              <div className="row" style=${{ marginTop: 8 }}>
+                <button className="primary" onClick=${() => approve(it.id)} disabled=${busy}>批准（转为核心知识）</button>
+                <button onClick=${() => act(it.id, 'reopen')} disabled=${busy}>恢复待审</button>
+                <button className="danger" onClick=${() => reject(it.id)} disabled=${busy}>拒绝</button>
+              </div>
+            </div>
+          </div>
+        </div>`)}
+    </div>`;
+}
+
 // ---- app shell -----------------------------------------------------------
 function App() {
   const [tab, setTab] = useState('library');
   const [pendingCount, setPendingCount] = useState(null);
   const [distillCount, setDistillCount] = useState(null);
+  const [deferredCount, setDeferredCount] = useState(null);
   const [status, setStatus] = useState(null);
 
   useEffect(() => {
     j('/api/status').then((r) => { if (r.ok) setStatus(r.data); });
+    j('/api/inbox').then((r) => {
+      if (!r.ok) return;
+      const q = r.data?.queues ?? {};
+      setPendingCount(q.inbox ?? 0);
+      setDistillCount(q.distill ?? 0);
+      setDeferredCount(q.deferred ?? 0);
+    });
+    const timer = setInterval(() => {
+      j('/api/inbox').then((r) => {
+        if (!r.ok) return;
+        const q = r.data?.queues ?? {};
+        setPendingCount(q.inbox ?? 0);
+        setDistillCount(q.distill ?? 0);
+        setDeferredCount(q.deferred ?? 0);
+      });
+    }, 15000);
+    return () => clearInterval(timer);
   }, []);
 
   const statusText = status
@@ -1269,12 +1405,16 @@ function App() {
         <button className=${tab === 'review' ? 'active' : ''} onClick=${() => setTab('review')}>
           蒸馏审核 ${distillCount !== null && distillCount > 0 ? html`<span className="count">${distillCount}</span>` : null}
         </button>
+        <button className=${tab === 'deferred' ? 'active' : ''} onClick=${() => setTab('deferred')}>
+          待确认 ${deferredCount !== null && deferredCount > 0 ? html`<span className="count">${deferredCount}</span>` : null}
+        </button>
         <button className=${tab === 'audit' ? 'active' : ''} onClick=${() => setTab('audit')}>审计</button>
       </nav>
       <main>
         <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}><${MemoryPane} navCount=${setPendingCount} /></div>
         <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
         <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} navCount=${setDistillCount} /></div>
+        <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} navCount=${setDeferredCount} /></div>
         <div className=${'tabpane ' + (tab === 'audit' ? 'active' : '')}><${AuditPane} /></div>
       </main>
     </div>`;

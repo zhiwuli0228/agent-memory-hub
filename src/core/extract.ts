@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWrite } from './atomic.js'
 import { readLedger, ledgerPath } from './ledger.js'
-import { listEntries, listProposals } from './store.js'
+import { isProposalDeferred, listEntries, listProposals } from './store.js'
 
 /**
  * Trigger-agnostic extraction protocol (ADR-0011): ANY scheduler (cron,
@@ -67,6 +67,21 @@ export interface ExtractionMaterial {
   truncated: boolean
   entries: Array<{ id: string; type: string; status: string; version: number; title: string; summary: string; updated: string; tags: string[] }>
   pendingTitles: string[]
+  /**
+   * Parked "待确认" proposals. REFERENCE ONLY: they are not accepted knowledge
+   * and must not be treated as facts or re-proposed verbatim; they exist so a
+   * run can avoid duplicates and borrow context.
+   */
+  deferred: Array<{
+    id: string
+    type: string
+    title: string
+    summary: string
+    origin: string | null
+    reason: string
+    until: string | null
+    sourceRefs: string
+  }>
   instruction: string
 }
 
@@ -137,20 +152,36 @@ export function buildExtractionMaterial(
     tags: e.frontmatter.tags,
   }))
 
+  const proposals = listProposals(root)
+  const activeProposals = proposals.filter((proposal) => !isProposalDeferred(proposal))
+  const deferredProposals = proposals.filter((proposal) => isProposalDeferred(proposal))
+
   return {
     since: effectiveSince,
     now: nowIso,
     ledgerEvents: projected,
     truncated,
     entries,
-    pendingTitles: listProposals(root).map((p) => p.frontmatter.title),
+    pendingTitles: activeProposals.map((p) => p.frontmatter.title),
+    deferred: deferredProposals.map((p) => ({
+      id: p.id,
+      type: p.frontmatter.type,
+      title: p.frontmatter.title,
+      summary: p.frontmatter.summary,
+      origin: typeof p.frontmatter.extra['origin'] === 'string' ? (p.frontmatter.extra['origin'] as string) : null,
+      reason: typeof p.frontmatter.extra['defer_reason'] === 'string' ? (p.frontmatter.extra['defer_reason'] as string) : '',
+      until: typeof p.frontmatter.extra['defer_until'] === 'string' ? (p.frontmatter.extra['defer_until'] as string) : null,
+      sourceRefs: typeof p.frontmatter.extra['source_refs'] === 'string' ? (p.frontmatter.extra['source_refs'] as string) : '',
+    })),
     instruction:
       'Distill REUSABLE, host-agnostic knowledge from ledgerEvents. Generalize environment-specific flows ' +
       '(parameters -> placeholders, per-env details -> a dedicated section). Submit each proposal with the ' +
       'host `memory_propose` tool (MCP / DSH) carrying origin="distill" and originId=<RUN-id>; use supersedes ' +
       'to re-extract an existing entry instead of duplicating. Run `memhub curate` first and let duplicate/merge ' +
-      'rows decide supersedes vs a new entry. Never re-propose something already in entries. Finish the run with ' +
-      '`memhub distill run finish` (that advances the watermark) — never `memhub propose` (no such command).' +
+      'rows decide supersedes vs a new entry. Never re-propose something already in entries. `deferred` entries ' +
+      'are REFERENCE ONLY (待确认, not accepted knowledge): use them to avoid duplicates / borrow context, never ' +
+      'as facts and never re-propose them verbatim. Finish the run with `memhub distill run finish` (that advances ' +
+      'the watermark) — never `memhub propose` (no such command).' +
       (options.instructionExtra !== undefined && options.instructionExtra !== ''
         ? `\n${options.instructionExtra}`
         : ''),

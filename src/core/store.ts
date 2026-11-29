@@ -607,8 +607,75 @@ function patchFrontmatterLine(path: string, field: string, value: string): void 
   atomicWrite(path, `${head}${nextFm}${close}${tail}`)
 }
 
-/** Soft-remove: status=deprecated + ledger record. Physical delete is explicit-only. */
-export function deprecateEntry(
+/** A pending proposal can be parked as "待确认" instead of approved/rejected.
+ * It is NOT knowledge: it stays in pending/, is excluded from the active
+ * review queues, and is exposed to distillation only as reference material. */
+export function isProposalDeferred(proposal: { frontmatter: KnowledgeFrontmatter }): boolean {
+  return proposal.frontmatter.extra['review_state'] === 'deferred'
+}
+
+function yamlQuotedText(text: string): string {
+  return `'${text.replace(/\r?\n/g, ' ').replace(/'/g, '’')}'`
+}
+
+export interface DeferProposalOptions {
+  until?: string
+  actor?: string
+}
+
+export interface DeferProposalResult {
+  id: string
+  reason: string
+  until?: string
+}
+
+/** Park a proposal as 待确认; keeps the file and the ledger trail. */
+export function deferProposal(
+  root: string,
+  id: string,
+  reason: string,
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+  options: DeferProposalOptions = {},
+): DeferProposalResult {
+  const proposal = listProposals(root).find((candidate) => candidate.id === id)
+  if (proposal === undefined) {
+    throw new HubError(ErrorCode.E_NOT_FOUND, `pending proposal not found: ${id}`, { proposalId: id })
+  }
+  const text = reason.trim() === '' ? '待确认' : reason.trim()
+  const at = new Date().toISOString()
+  patchFrontmatterLine(proposal.path, 'review_state', 'deferred')
+  patchFrontmatterLine(proposal.path, 'defer_reason', yamlQuotedText(text))
+  patchFrontmatterLine(proposal.path, 'deferred_at', at)
+  if (options.until !== undefined && options.until !== '') patchFrontmatterLine(proposal.path, 'defer_until', options.until)
+  helpers.appendLedger(root, {
+    type: 'proposal.deferred',
+    proposalId: id,
+    reason: text,
+    ...(options.until !== undefined ? { until: options.until } : {}),
+    ...(options.actor !== undefined ? { actor: options.actor } : {}),
+    at,
+  })
+  return { id, reason: text, ...(options.until !== undefined ? { until: options.until } : {}) }
+}
+
+/** Return a deferred proposal to the active review queue (marker reset). */
+export function reopenProposal(
+  root: string,
+  id: string,
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+  actor = 'panel',
+): { id: string; reopened: true } {
+  const proposal = listProposals(root).find((candidate) => candidate.id === id)
+  if (proposal === undefined) {
+    throw new HubError(ErrorCode.E_NOT_FOUND, `pending proposal not found: ${id}`, { proposalId: id })
+  }
+  patchFrontmatterLine(proposal.path, 'review_state', 'open')
+  patchFrontmatterLine(proposal.path, 'defer_reason', "''")
+  helpers.appendLedger(root, { type: 'proposal.reopened', proposalId: id, actor, at: new Date().toISOString() })
+  return { id, reopened: true }
+}
+
+/** Soft-remove: status=deprecated + ledger record. Physical delete is explicit-only. */export function deprecateEntry(
   root: string,
   id: string,
   reason: string,

@@ -11,7 +11,7 @@ import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } f
 import { acquireLock, assertFencing, lockInfo, releaseLock } from './core/lock.js'
 import { registerWorkspace, resolveWorkspace } from './core/registry.js'
 import { buildIndex, emptyMetrics, search } from './core/search.js'
-import { commitKnowledge, commitProposal, createProposal, getEntry, listEntries, listProposals } from './core/store.js'
+import { commitKnowledge, commitProposal, createProposal, deferProposal, getEntry, isProposalDeferred, listEntries, listProposals, reopenProposal } from './core/store.js'
 import { splitFrontmatter } from './core/frontmatter.js'
 import { analyzeCurate } from './core/curate.js'
 import { validateHub } from './core/validate.js'
@@ -87,6 +87,9 @@ interface CliArgs {
   /** distill rollback: derived entry id + optionally deprecate it */
   derived?: string
   deprecateDerived?: boolean
+  /** inbox: show only deferred proposals / defer until */
+  deferred?: boolean
+  until?: string
 }
 
 /** Recursive directory collector (titleCache mtime bump after pull). */
@@ -316,6 +319,13 @@ function parseArgs(argv: string[]): CliArgs {
       case '--deprecate-derived':
         args.deprecateDerived = true
         break
+      case '--deferred':
+        args.deferred = true
+        break
+      case '--until':
+        args.until = argv[i + 1]
+        i += 1
+        break
       default:
         args._.push(arg)
     }
@@ -492,12 +502,53 @@ export function main(argv: string[]): number {
         const sub = args._[1] ?? 'list'
         if (sub === 'list') {
           // ADR-0021: large-team triage — reviewers filter their own domain.
+          // Deferred (待确认) proposals are a separate reference queue; default
+          // list shows the active queue, `--deferred` shows the parked one.
           const domainFilter = args.team
           const proposals = listProposals(root)
-            .map((p) => ({ id: p.id, title: p.frontmatter.title, type: p.frontmatter.type, domain: p.frontmatter.scope.level === 'domain' ? p.frontmatter.scope.domainId : null, path: p.path }))
+            .filter((p) => (args.deferred === true ? isProposalDeferred(p) : !isProposalDeferred(p)))
+            .map((p) => ({
+              id: p.id,
+              title: p.frontmatter.title,
+              type: p.frontmatter.type,
+              domain: p.frontmatter.scope.level === 'domain' ? p.frontmatter.scope.domainId : null,
+              reviewState: isProposalDeferred(p) ? 'deferred' : 'open',
+              deferReason: typeof p.frontmatter.extra['defer_reason'] === 'string' ? p.frontmatter.extra['defer_reason'] : '',
+              deferUntil: typeof p.frontmatter.extra['defer_until'] === 'string' ? p.frontmatter.extra['defer_until'] : null,
+              origin: typeof p.frontmatter.extra['origin'] === 'string' ? p.frontmatter.extra['origin'] : null,
+              path: p.path,
+            }))
             .filter((p) => domainFilter === undefined || p.domain === domainFilter)
-          out({ proposals, domain: domainFilter ?? null }, true)
+          out({ proposals, domain: domainFilter ?? null, deferred: args.deferred === true }, true)
           return 0
+        }
+        if (sub === 'defer' || sub === 'reopen') {
+          const ids = args._.slice(2)
+          if (ids.length === 0) throw new HubError(ErrorCode.E_VALIDATION, `usage: memhub inbox ${sub} <PRO-id> [more-ids...] [--note reason] [--until iso]`)
+          const acquired = acquireLock(root)
+          if (!acquired.ok) throw new HubError(ErrorCode.E_READONLY, 'another writer holds the lease', { holder: acquired.holder })
+          try {
+            assertFencing(root, acquired.lock?.token ?? '')
+            const results = ids.map((id) => {
+              try {
+                if (sub === 'defer') {
+                  deferProposal(root, id, args.note ?? '待确认（CLI 标记）', { appendLedger: humanLedger }, {
+                    ...(args.until !== undefined ? { until: args.until } : {}),
+                    actor: 'cli-human',
+                  })
+                  return { proposalId: id, deferred: true }
+                }
+                reopenProposal(root, id, { appendLedger: humanLedger }, 'cli-human')
+                return { proposalId: id, reopened: true }
+              } catch (error) {
+                return { proposalId: id, error: error instanceof Error ? error.message : String(error) }
+              }
+            })
+            out(results.length === 1 ? results[0] : { count: results.length, results }, true)
+            return results.some((r) => 'error' in r) ? 1 : 0
+          } finally {
+            releaseLock(root, acquired.lock?.token ?? '')
+          }
         }
         // Multiple ids are accepted: `memhub inbox approve PRO-1 PRO-2 ...` —
         // the human reviews the list first, then commits a batch in one line.
@@ -773,7 +824,7 @@ export function main(argv: string[]): number {
 
         const distillQueueItems = (): Array<Record<string, unknown>> =>
           listProposals(root)
-            .filter((p) => p.frontmatter.extra['origin'] === 'distill')
+            .filter((p) => p.frontmatter.extra['origin'] === 'distill' && !isProposalDeferred(p))
             .map((p) => ({
               id: p.id,
               type: p.frontmatter.type,
@@ -1646,6 +1697,11 @@ function printHelp(): void {
                                       distilled sources retired unless
                                       --no-retire-sources is passed
   memhub inbox reject <PRO-id>        reject with optional --note
+  memhub inbox defer <PRO-id> [--note reason] [--until iso]
+                                      park as 待确认 (reference material, NOT
+                                      knowledge); excluded from active queues
+  memhub inbox reopen <PRO-id>        return a deferred proposal to review
+  memhub inbox list [--deferred]      active queue, or the parked reference queue
   memhub propose --input <json>       create PENDING candidates from a JSON file
                                       (one object / array / {"proposals":[...]}).
                                       NEVER lands in knowledge/; the portable

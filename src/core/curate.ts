@@ -1,4 +1,4 @@
-import { listEntries, listProposals, type KnowledgeEntry } from './store.js'
+import { isProposalDeferred, listEntries, listProposals, type KnowledgeEntry } from './store.js'
 import { tokenize } from './search.js'
 import { nowIso } from './time.js'
 
@@ -96,7 +96,9 @@ export function analyzeCurate(root: string, options: CurateOptions = {}): Curate
   const expiringDays = options.expiringDays ?? 30
   const now = Date.now()
 
-  const proposals = listProposals(root)
+  // Deferred proposals are parked reference material, not an active review
+  // queue; curate must not count them as pending duplicates/merges.
+  const proposals = listProposals(root).filter((proposal) => !isProposalDeferred(proposal))
   const entries = listEntries(root).filter((e) => !e.softRemoved)
   const entryTokenCache = entries.map((e) => ({ entry: e, tokens: entryTokens(e) }))
 
