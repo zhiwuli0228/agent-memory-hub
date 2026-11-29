@@ -258,6 +258,7 @@
   .toast.err { border-color: rgba(248, 81, 73, .5); color: var(--danger); }
   .toast.ok { border-color: rgba(63, 185, 80, .5); color: var(--ok); }
   .hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; line-height: 1.5; }
+  .cmdline { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: rgba(127,127,127,.10); border: 1px solid var(--border); border-radius: 5px; padding: 7px 9px; margin: 6px 0; overflow-wrap: anywhere; }
   .modalback { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; }
   .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; width: min(560px, 100%); box-shadow: 0 18px 50px rgba(0,0,0,.35); }
   .modal h3 { margin: 0 0 8px; font-size: 15px; }
@@ -1500,9 +1501,9 @@ function SettingsPane({ active }) {
 
       <div className="card">
         <h3>其他工具</h3>
-        <pre>memhub mcp --root ${info.root ?? '<hub>'}
-memhub install claude-code --root ${info.root ?? '<hub>'}
-MEMHUB_ROOT=${info.root ?? '<hub>'}</pre>
+        <div className="cmdline"><code>memhub mcp --root ${info.root ?? '&lt;hub&gt;'}</code></div>
+        <div className="cmdline"><code>memhub install claude-code --root ${info.root ?? '&lt;hub&gt;'}</code></div>
+        <div className="cmdline"><code>MEMHUB_ROOT=${info.root ?? '&lt;hub&gt;'}</code></div>
         <div className="hint">迁移后把上述命令/变量里的旧路径替换成新路径。</div>
       </div>
     </div>`;

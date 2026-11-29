@@ -23,6 +23,40 @@ install_bundle dsh-agent-memory-hub
 
 Tool surface: 9 `memory_*` tools (search / get / status / propose / preflight / cite / close-task / dejavu / distill). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
 
+## Memory root (global) — set it explicitly
+
+The hub root is **one global directory**, not per-session and not a distillation setting:
+every tool, the dashboard, and every scheduled batch read/write the same root.
+
+**DSH:** Settings → Plugins → Agent Memory Hub (bundle) → the **记忆中枢** plugin row →
+**Configure**. Set `root` to an absolute path, e.g. `D:\mem\my-hub`; `panelPort`,
+`toolConflict`, and `distillSchedule` live on the same page. The row configuration is
+global (one hub for all sessions). A fresh machine still needs the directory initialized:
+
+```sh
+memhub init --root D:\mem\my-hub
+```
+
+The dashboard exposes the same value at **Settings (top-level tab) → 记忆根目录（全局）**;
+migration is there too, not under Distillation. If `root` is empty the legacy fallback is
+`$MEMHUB_ROOT` → current working directory; an uninitialized path disables the tools with
+a clear log instead of silently moving the hub.
+
+**One-click migration (dashboard):** Settings → 记忆根目录（全局）→ new absolute path →
+**迁移并切换**. It copies and verifies the whole hub, updates the DSH plugin `root`, then
+reloads; the old directory is kept as a backup.
+
+**CLI (DSH or any other tool):**
+
+```sh
+memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub   # copy + verify, keep old
+memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub --move  # delete old after verify
+```
+
+After migration point every other host at the new path:
+`memhub mcp --root <new>`, `memhub install <host> --root <new>`, or `MEMHUB_ROOT=<new>`.
+Full guide: [docs/03-usage/configure-root-and-migrate.md](docs/03-usage/configure-root-and-migrate.md).
+
 **Not on DSH?** The same batch runs on multica / cron / CI through `memhub mcp` or `memhub distill prompt` — see [portable-scheduler.md](docs/03-usage/portable-scheduler.md).
 
 **CLI / MCP server** (Claude Code, OpenCode, Codex, gemini-cli, any MCP host):
