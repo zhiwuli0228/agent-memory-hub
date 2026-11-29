@@ -420,6 +420,14 @@ function MemoryPane({ navCount }) {
   const [typeFilter, setTypeFilter] = useState('all');
   const [layerFilter, setLayerFilter] = useState('all');
   const [selected, setSelected] = useState(() => new Set());
+  const [selectedL1, setSelectedL1] = useState(() => new Set());
+  const [batchScenarioOpen, setBatchScenarioOpen] = useState(false);
+  const [batchTitle, setBatchTitle] = useState('');
+  const [batchSummary, setBatchSummary] = useState('');
+  const [batchBody, setBatchBody] = useState('');
+  const [batchTrigger, setBatchTrigger] = useState('');
+  const [batchContext, setBatchContext] = useState('');
+  const [batchOutcome, setBatchOutcome] = useState('');
   const [detail, setDetail] = useState(null); // { id, frontmatter, body, path }
   const [editing, setEditing] = useState(false);
   const [summary, setSummary] = useState('');
@@ -516,6 +524,34 @@ function MemoryPane({ navCount }) {
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+  const toggleL1 = (id) => setSelectedL1((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const beginBatchScenario = () => {
+    if (selectedL1.size < 2) { toast('至少选择 2 条 L1 才能组织场景', 'err'); return; }
+    setBatchScenarioOpen(true);
+    setBatchTitle('场景：' + [...selectedL1].slice(0, 2).join(' + '));
+    setBatchSummary('');
+    setBatchBody('');
+    setBatchTrigger('');
+    setBatchContext('');
+    setBatchOutcome('');
+  };
+  const submitBatchScenario = async () => {
+    const refs = [...selectedL1];
+    if (!batchTitle.trim() || !batchSummary.trim()) { toast('场景标题和摘要不能为空', 'err'); return; }
+    const r = await j('/api/scenarios', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: batchTitle, summary: batchSummary, body: batchBody || batchSummary, refs, trigger: batchTrigger, context: batchContext, outcome: batchOutcome }),
+    });
+    if (!r.ok) { toast('创建场景失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('L2 场景已提交待审核：' + (r.data?.proposalId ?? ''), 'ok');
+    setBatchScenarioOpen(false);
+    setSelectedL1(new Set());
+    refresh();
+  };
   const approveSelected = async () => {
     const ids = [...selected];
     if (ids.length === 0) { toast('请先勾选要批准的条目', 'err'); return; }
@@ -572,6 +608,16 @@ function MemoryPane({ navCount }) {
     });
     if (!r.ok) { toast('场景保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('场景信息已保存 · v' + (r.data.version ?? '?'), 'ok');
+    refresh();
+    openEntry(detail.id);
+  };
+  const saveCore = async () => {
+    const r = await j('/api/entries/' + encodeURIComponent(detail.id) + '/update', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ core: { principle: corePrinciple, appliesTo: coreAppliesTo } }),
+    });
+    if (!r.ok) { toast('核心保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('核心信息已保存 · v' + (r.data.version ?? '?'), 'ok');
     refresh();
     openEntry(detail.id);
   };
@@ -736,6 +782,29 @@ function MemoryPane({ navCount }) {
       </div>
       <div className="hint">本地缓存优先：检索只读本地 hub，离线可用；腾讯 Memory Hub / 中心仓通过同步补充，不阻塞本地使用。L0 原始对话不写入本地 Markdown。</div>
 
+      ${selectedL1.size > 0 ? html`
+        <div className="batchbar">
+          <span className="selinfo">已选 L1 <b>${selectedL1.size}</b> 条</span>
+          <button className="primary" onClick=${beginBatchScenario} disabled=${selectedL1.size < 2}>从选中 L1 组织 L2 场景</button>
+          <button className="ghost" onClick=${() => setSelectedL1(new Set())}>清除选择</button>
+        </div>` : null}
+
+      ${batchScenarioOpen ? html`
+        <div className="card" style=${{ marginBottom: 14 }}>
+          <h3>批量创建 L2 场景（待审核）</h3>
+          <div className="summary">关联：${[...selectedL1].join(' / ')}</div>
+          <label>标题</label><input type="text" value=${batchTitle} onChange=${(e) => setBatchTitle(e.target.value)} />
+          <label>摘要</label><input type="text" value=${batchSummary} onChange=${(e) => setBatchSummary(e.target.value)} />
+          <label>正文</label><textarea rows="4" value=${batchBody} onChange=${(e) => setBatchBody(e.target.value)}></textarea>
+          <label>触发条件</label><input type="text" value=${batchTrigger} onChange=${(e) => setBatchTrigger(e.target.value)} />
+          <label>上下文</label><input type="text" value=${batchContext} onChange=${(e) => setBatchContext(e.target.value)} />
+          <label>结论</label><input type="text" value=${batchOutcome} onChange=${(e) => setBatchOutcome(e.target.value)} />
+          <div className="row" style=${{ marginTop: 8 }}>
+            <button className="primary" onClick=${submitBatchScenario}>提交待审核</button>
+            <button onClick=${() => setBatchScenarioOpen(false)}>取消</button>
+          </div>
+        </div>` : null}
+
       ${visiblePending.length > 0 ? html`
         <div className="batchbar">
           <label style=${{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-dim)', cursor: 'pointer' }}>
@@ -775,6 +844,7 @@ function MemoryPane({ navCount }) {
           </div>
         </div>` : html`
         <div className="entryline" key=${it.id} onClick=${() => openEntry(it.id)}>
+          ${it.status === 'accepted' && layerOf(it) === 'L1' ? html`<input type="checkbox" className="pick" checked=${selectedL1.has(it.id)} onClick=${(ev) => ev.stopPropagation()} onChange=${() => toggleL1(it.id)} title="选中后可批量组织 L2 场景" />` : null}
           <span className="id">${it.id}@v${it.version ?? '?'}</span>
           <span className="title">${it.title}</span>
           ${it.status === 'deprecated'
@@ -839,6 +909,14 @@ function MemoryPane({ navCount }) {
                 ${detail.scenario?.refs?.length ? html`<div className="summary">已关联：${detail.scenario.refs.map((s) => `${s.id} ${s.title}`).join(' / ')}</div>` : null}
                 <div className="row" style=${{ marginTop: 8 }}><button onClick=${saveScenario}>保存场景信息</button></div>
               </div>` : null}
+            ${layerOf(detail) === 'L3' ? html`
+              <div className="evidence" style=${{ display: 'block', margin: '10px 0' }}>
+                <div><b>核心记忆 L3</b> —— 原则/模板/稳定决策，必须有来源场景：</div>
+                <label>核心原则</label><input type="text" value=${corePrinciple} onChange=${(e) => setCorePrinciple(e.target.value)} placeholder="一句话原则" />
+                <label>适用范围</label><input type="text" value=${coreAppliesTo} onChange=${(e) => setCoreAppliesTo(e.target.value)} placeholder="例如：线上故障 / 网关" />
+                <div className="hint">来源场景/原子见下方「被蒸馏来源」；L3 由 L2 晋升，不直接从 L1 创建。</div>
+                <div className="row" style=${{ marginTop: 8 }}><button onClick=${saveCore}>保存核心信息</button></div>
+              </div>` : null}
             ${layerOf(detail) === 'L1' ? html`<div className="row" style=${{ margin: '8px 0' }}><button onClick=${beginScenario}>组织为 L2 场景</button></div>` : null}
             ${layerOf(detail) === 'L2' ? html`<div className="row" style=${{ margin: '8px 0' }}><button onClick=${beginCore}>晋升为 L3 核心</button></div>` : null}
             ${createKind ? html`
@@ -853,7 +931,8 @@ function MemoryPane({ navCount }) {
                   <label>上下文</label><input type="text" value=${scenarioContext} onChange=${(e) => setScenarioContext(e.target.value)} />
                   <label>结论</label><input type="text" value=${scenarioOutcome} onChange=${(e) => setScenarioOutcome(e.target.value)} />` : html`
                   <label>核心原则</label><input type="text" value=${corePrinciple} onChange=${(e) => setCorePrinciple(e.target.value)} />
-                  <label>适用范围</label><input type="text" value=${coreAppliesTo} onChange=${(e) => setCoreAppliesTo(e.target.value)} />`}
+                  <label>适用范围</label><input type="text" value=${coreAppliesTo} onChange=${(e) => setCoreAppliesTo(e.target.value)} />
+                  <div className="hint">L3 晋升规则：至少 2 个 L2 场景，或至少 3 条重复证据（refs）。</div>`}
                 <div className="row" style=${{ marginTop: 8 }}>
                   <button className="primary" onClick=${submitCreate}>提交待审核</button>
                   <button onClick=${() => setCreateKind(null)}>取消</button>
@@ -1779,12 +1858,87 @@ function SettingsPane({ active }) {
     </div>`;
 }
 
+// ---- L2 scenario view -----------------------------------------------------
+function ScenarioPane({ active, navCount }) {
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState(null);
+  const [scenes, setScenes] = useState([]);
+  const [selected, setSelected] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true); setErr(null);
+    const r = await j('/api/entries');
+    if (!r.ok) { setErr({ title: '场景加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }); setLoading(false); return; }
+    const list = (r.data.entries ?? []).filter((e) => e.layer === 'L2' && e.status === 'accepted');
+    setScenes(list);
+    if (navCount) navCount(list.length);
+    setLoading(false);
+  }, [navCount]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
+
+  const openScene = async (id) => {
+    const r = await j('/api/entries/' + encodeURIComponent(id));
+    if (!r.ok) return;
+    setSelected({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', scenario: r.data.scenario ?? {}, created: r.data.frontmatter?.created, updated: r.data.frontmatter?.updated });
+  };
+
+  if (loading && scenes.length === 0) return html`<${Loading} />`;
+  if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${load} />`;
+  return html`
+    <div>
+      <div className="toolbar">
+        <span className="hint" style=${{ margin: 0 }}>L2 场景视图：一个场景聚合多条 L1 原子记忆；检索仍走记忆库。</span>
+        <button onClick=${load}>刷新</button>
+      </div>
+      ${scenes.length === 0 ? html`<${Empty} icon="🧩" text="还没有 L2 场景。到记忆库勾选多条 L1，点「从选中 L1 组织 L2 场景」。" />` : html`
+        <div className="fed-grid">
+          ${scenes.map((s) => html`
+            <div className="card" key=${s.id}>
+              <h3>${s.title}</h3>
+              <div className="meta">
+                <span className="pill">${s.id}@v${s.version ?? 1}</span>
+                <span className="pill layer">L2 场景</span>
+                <span className="pill">${s.scope?.level ?? ''}</span>
+              </div>
+              <div className="summary">${s.summary}</div>
+              <div className="row"><button onClick=${() => openScene(s.id)}>查看场景与关联原子</button></div>
+            </div>`)}
+        </div>`}
+      ${selected ? html`
+        <div className="card detail" style=${{ marginTop: 18 }}>
+          <h3>${selected.frontmatter.title} <span className="pill layer">L2 场景</span></h3>
+          <div className="meta">
+            <span className="pill">${selected.id}</span>
+            <span className="pill">创建 ${selected.created ?? '?'}</span>
+            <span className="pill">更新 ${selected.updated ?? '?'}</span>
+          </div>
+          <div className="evidence" style=${{ display: 'block' }}>
+            <div><b>触发</b>：${selected.scenario.trigger || '（未填写）'}</div>
+            <div><b>上下文</b>：${selected.scenario.context || '（未填写）'}</div>
+            <div><b>结论</b>：${selected.scenario.outcome || '（未填写）'}</div>
+          </div>
+          <h3>关联原子（${selected.scenario.refs?.length ?? 0}）</h3>
+          ${selected.scenario.refs?.length ? selected.scenario.refs.map((r) => html`
+            <div className="entryline" key=${r.id}>
+              <span className="id">${r.id}</span>
+              <span className="title">${r.title}</span>
+              <span className="pill type">${typeLabel(r.type)}</span>
+              <span className="pill">${r.status}</span>
+            </div>`) : html`<div className="hint">还没有关联原子。</div>`}
+          <pre>${selected.body}</pre>
+          <div className="row"><button onClick=${() => setSelected(null)}>关闭</button></div>
+        </div>` : null}
+    </div>`;
+}
+
 // ---- app shell -----------------------------------------------------------
 function App() {
   const [tab, setTab] = useState('library');
   const [pendingCount, setPendingCount] = useState(null);
   const [distillCount, setDistillCount] = useState(null);
   const [deferredCount, setDeferredCount] = useState(null);
+  const [scenarioCount, setScenarioCount] = useState(null);
   const [status, setStatus] = useState(null);
 
   const refreshCounts = useCallback(async () => {
@@ -1829,6 +1983,9 @@ function App() {
         <button className=${tab === 'library' ? 'active' : ''} onClick=${() => setTab('library')}>
           记忆库 ${pendingCount !== null && pendingCount > 0 ? html`<span className="count">${pendingCount}</span>` : null}
         </button>
+        <button className=${tab === 'scenarios' ? 'active' : ''} onClick=${() => setTab('scenarios')}>
+          场景 ${scenarioCount !== null && scenarioCount > 0 ? html`<span className="count">${scenarioCount}</span>` : null}
+        </button>
         <button className=${tab === 'distill' ? 'active' : ''} onClick=${() => setTab('distill')}>蒸馏</button>
         <button className=${tab === 'review' ? 'active' : ''} onClick=${() => setTab('review')}>
           蒸馏审核 ${distillCount !== null && distillCount > 0 ? html`<span className="count">${distillCount}</span>` : null}
@@ -1841,6 +1998,7 @@ function App() {
       </nav>
       <main>
         <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}><${MemoryPane} navCount=${setPendingCount} /></div>
+        <div className=${'tabpane ' + (tab === 'scenarios' ? 'active' : '')}><${ScenarioPane} active=${tab === 'scenarios'} navCount=${setScenarioCount} /></div>
         <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
         <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} active=${tab === 'review'} navCount=${setDistillCount} /></div>
         <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} active=${tab === 'deferred'} navCount=${setDeferredCount} /></div>

@@ -641,8 +641,15 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const bodyText = String(body?.['body'] ?? '').trim()
         const refs = Array.isArray(body?.['refs']) ? (body['refs'] as unknown[]).map(String) : []
         if (title === '' || summary === '' || refs.length === 0) return bad(400, 'core requires title, summary and refs')
+        let l2Refs = 0
         for (const ref of refs) {
-          try { getEntry(state.hubRoot, ref) } catch { return bad(400, `core ref does not exist: ${ref}`) }
+          try {
+            const entry = getEntry(state.hubRoot, ref)
+            if (memoryLayer(entry.frontmatter) === 'L2') l2Refs += 1
+          } catch { return bad(400, `core ref does not exist: ${ref}`) }
+        }
+        if (refs.length < 2 || (l2Refs < 2 && refs.length < 3)) {
+          return bad(400, 'L3 promotion requires at least 2 L2 scenarios, or at least 3 pieces of repeated evidence')
         }
         const rawScope = body?.['scope'] as { level?: string; domainId?: string; workspaceId?: string } | undefined
         const scope: KnowledgeScope = rawScope?.level === 'global'
@@ -701,6 +708,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           tags: e.frontmatter.tags,
           layer: memoryLayer(e.frontmatter),
           layerRole: memoryRole(e.frontmatter),
+          created: e.frontmatter.created,
           updated: e.frontmatter.updated,
           path: e.path,
         }))

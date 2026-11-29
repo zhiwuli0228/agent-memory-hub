@@ -47,13 +47,23 @@ describe('memory layers', () => {
     const atom = commitKnowledge(root, {
       type: 'knowledge', title: 'create atom', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['n'], actor: 'human',
     }, helpers as any)
+    const atom2 = commitKnowledge(root, {
+      type: 'knowledge', title: 'create atom 2', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['n'], actor: 'human',
+    }, helpers as any)
+    const atom3 = commitKnowledge(root, {
+      type: 'knowledge', title: 'create atom 3', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['n'], actor: 'human',
+    }, helpers as any)
     const api = createApiState(root)
     const scenario = handleApi(api, 'POST', '/api/scenarios', {
       title: 'S', summary: 's', body: 'b', refs: [atom.id], trigger: 't', context: 'c', outcome: 'o',
     })
     expect(scenario.status).toBe(200)
+    const weak = handleApi(api, 'POST', '/api/core', {
+      title: 'weak C', summary: 's', body: 'b', refs: [atom.id], principle: 'p', appliesTo: 'a',
+    })
+    expect(weak.status).toBe(400)
     const core = handleApi(api, 'POST', '/api/core', {
-      title: 'C', summary: 's', body: 'b', refs: [atom.id], principle: 'p', appliesTo: 'a',
+      title: 'C', summary: 's', body: 'b', refs: [atom.id, atom2.id, atom3.id], principle: 'p', appliesTo: 'a',
     })
     expect(core.status).toBe(200)
     const inbox = handleApi(api, 'GET', '/api/inbox')
