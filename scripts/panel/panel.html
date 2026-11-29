@@ -787,9 +787,6 @@ function DistillPane() {
   const [saving, setSaving] = useState(false);
   const [trial, setTrial] = useState(null);
   const [curate, setCurate] = useState(null);
-  const [rootInfo, setRootInfo] = useState(null);
-  const [newRoot, setNewRoot] = useState('');
-  const [migrating, setMigrating] = useState(false);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -801,8 +798,7 @@ function DistillPane() {
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
-    const [r, hr] = await Promise.all([j('/api/distill'), j('/api/host/root')]);
-    if (hr.ok) { setRootInfo(hr.data); setNewRoot((prev) => prev || (hr.data?.root ?? '')); }
+    const r = await j('/api/distill');
     if (!r.ok) { setState({ loading: false, err: { title: '蒸馏状态加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, data: null }); return; }
     setState({ loading: false, err: null, data: r.data });
     setDraft(r.data.config);
@@ -827,18 +823,6 @@ function DistillPane() {
     if (!r.ok) { toast('保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('调度已保存', 'ok');
     load();
-  };
-
-  const migrateRoot = async () => {
-    const to = newRoot.trim();
-    if (!to) { toast('请填写新的记忆根目录（绝对路径）', 'err'); return; }
-    if (to === rootInfo?.root) { toast('新目录和当前根目录相同', 'err'); return; }
-    setMigrating(true);
-    const r = await j('/api/host/root/migrate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to }) });
-    setMigrating(false);
-    if (!r.ok) { toast('迁移失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
-    toast('已复制到 ' + to + '，正在更新插件配置…页面会自动刷新', 'ok');
-    setTimeout(() => { try { window.location.reload(); } catch {} }, 2500);
   };
 
   // Dry run: opens a run record but submits no proposals — proves the plumbing.
@@ -904,19 +888,6 @@ function DistillPane() {
         <span>待确认 <b>${d.deferredDepth ?? 0}</b></span>
         <span>待修复 <b>${(d.repairs ?? []).length}</b></span>
         <span>连续零产出 <b>${d.zeroOutputStreak ?? 0}</b></span>
-      </div>
-
-      <div className="card">
-        <h3>记忆根目录</h3>
-        <div className="path">当前：<code>${rootInfo?.root ?? '（未知）'}</code></div>
-        ${rootInfo?.migrateSupported ? html`
-          <div className="row" style=${{ marginTop: 10 }}>
-            <input className="grow" type="text" value=${newRoot} placeholder="新的绝对路径，例如 D:\\mem\\my-hub"
-              onChange=${(e) => setNewRoot(e.target.value)} />
-            <button className="primary" onClick=${migrateRoot} disabled=${migrating}>${migrating ? '迁移中…' : '迁移并切换'}</button>
-          </div>
-          <div className="hint">一键迁移：复制并校验整个 hub → 更新 DSH 插件 root → 插件重启；旧目录默认保留为备份。单机 CLI 用 <code>memhub migrate --from 旧 --to 新</code>。若刷新后根目录未变，说明 profile 层覆盖了 root，请到 DSH 插件设置里手动改。</div>`
-          : html`<div className="hint">当前是独立面板。用 CLI 迁移：<code>memhub migrate --from 旧目录 --to 新目录</code>，再把工具的 <code>--root</code> / <code>MEMHUB_ROOT</code> 指向新目录。</div>`}
       </div>
 
       ${d.reasons && d.reasons.length ? html`
@@ -1461,6 +1432,82 @@ function DeferredPane({ navCount, active }) {
     </div>`;
 }
 
+// ---- 全局设置：记忆根目录 / 迁移（与蒸馏无关） -----------------------------
+function SettingsPane({ active }) {
+  const [state, setState] = useState({ loading: true, err: null, info: null });
+  const [newRoot, setNewRoot] = useState('');
+  const [migrating, setMigrating] = useState(false);
+
+  const toast = (msg, kind) => {
+    const el = document.createElement('div');
+    el.className = 'toast ' + (kind === 'err' ? 'err' : 'ok');
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3600);
+  };
+
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true }));
+    const r = await j('/api/host/root');
+    if (!r.ok) { setState({ loading: false, err: { title: '根目录读取失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, info: null }); return; }
+    setState({ loading: false, err: null, info: r.data });
+    setNewRoot((prev) => prev || (r.data?.root ?? ''));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
+
+  const migrate = async () => {
+    const to = newRoot.trim();
+    if (!to) { toast('请填写新的记忆根目录（绝对路径）', 'err'); return; }
+    if (to === state.info?.root) { toast('新目录和当前根目录相同', 'err'); return; }
+    setMigrating(true);
+    const r = await j('/api/host/root/migrate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to }) });
+    setMigrating(false);
+    if (!r.ok) { toast('迁移失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已复制到 ' + to + '，正在更新插件配置…页面会自动刷新', 'ok');
+    setTimeout(() => { try { window.location.reload(); } catch {} }, 2500);
+  };
+
+  if (state.loading && state.info === null) return html`<${Loading} />`;
+  if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
+  const info = state.info ?? {};
+
+  return html`
+    <div>
+      <div className="statline">
+        <span>记忆根目录 <b>${info.root ?? '未知'}</b></span>
+        <span>迁移支持 <b>${info.migrateSupported ? '一键迁移' : '仅 CLI'}</b></span>
+      </div>
+
+      <div className="card">
+        <h3>记忆根目录（全局）</h3>
+        <div className="summary">这是整个记忆中枢的唯一根目录，不属于蒸馏或某个会话；所有工具、面板、蒸馏批次都读写它。</div>
+        <div className="path" style=${{ marginTop: 10 }}>当前：<code>${info.root ?? '（未知）'}</code></div>
+        ${info.migrateSupported ? html`
+          <div className="row" style=${{ marginTop: 12 }}>
+            <input className="grow" type="text" value=${newRoot} placeholder="新的绝对路径，例如 D:\\mem\\my-hub"
+              onChange=${(e) => setNewRoot(e.target.value)} />
+            <button className="primary" onClick=${migrate} disabled=${migrating}>${migrating ? '迁移中…' : '迁移并切换'}</button>
+          </div>
+          <div className="hint">一键迁移：复制并校验整个 hub → 更新 DSH 插件 root → 插件重启；旧目录默认保留为备份。若刷新后根目录未变，说明 profile 层覆盖了 root，请到 DSH 插件行配置里手动改。</div>`
+          : html`<div className="hint">当前是独立面板。用 CLI 迁移：<code>memhub migrate --from 旧目录 --to 新目录</code>，再把工具的 <code>--root</code> / <code>MEMHUB_ROOT</code> 指向新目录。</div>`}
+      </div>
+
+      <div className="card">
+        <h3>在 DSH 里改 root</h3>
+        <div className="summary">DSH → Settings → Plugins → Agent Memory Hub（bundle）→「记忆中枢」插件行 →「配置」。这里的 root 与上面是同一个值；DSH 中改完会重载插件。</div>
+      </div>
+
+      <div className="card">
+        <h3>其他工具</h3>
+        <pre>memhub mcp --root ${info.root ?? '<hub>'}
+memhub install claude-code --root ${info.root ?? '<hub>'}
+MEMHUB_ROOT=${info.root ?? '<hub>'}</pre>
+        <div className="hint">迁移后把上述命令/变量里的旧路径替换成新路径。</div>
+      </div>
+    </div>`;
+}
+
 // ---- app shell -----------------------------------------------------------
 function App() {
   const [tab, setTab] = useState('library');
@@ -1518,6 +1565,7 @@ function App() {
         <button className=${tab === 'deferred' ? 'active' : ''} onClick=${() => setTab('deferred')}>
           待确认 ${deferredCount !== null && deferredCount > 0 ? html`<span className="count">${deferredCount}</span>` : null}
         </button>
+        <button className=${tab === 'settings' ? 'active' : ''} onClick=${() => setTab('settings')}>设置</button>
         <button className=${tab === 'audit' ? 'active' : ''} onClick=${() => setTab('audit')}>审计</button>
       </nav>
       <main>
@@ -1525,6 +1573,7 @@ function App() {
         <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
         <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} active=${tab === 'review'} navCount=${setDistillCount} /></div>
         <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} active=${tab === 'deferred'} navCount=${setDeferredCount} /></div>
+        <div className=${'tabpane ' + (tab === 'settings' ? 'active' : '')}><${SettingsPane} active=${tab === 'settings'} /></div>
         <div className=${'tabpane ' + (tab === 'audit' ? 'active' : '')}><${AuditPane} /></div>
       </main>
     </div>`;

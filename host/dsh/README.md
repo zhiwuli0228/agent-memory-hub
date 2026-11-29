@@ -35,7 +35,7 @@ memhub init --root D:\mem\my-hub
 
 ### 一键迁移
 
-- 面板「蒸馏」页 → **记忆根目录** → 填新绝对路径 → **迁移并切换**：复制并校验整个 hub、更新 DSH 插件 `root`、插件重启；旧目录保留为备份。
+- 面板顶部 **「设置」页 → 记忆根目录（全局）** → 填新绝对路径 → **迁移并切换**：复制并校验整个 hub、更新 DSH 插件 `root`、插件重启；旧目录保留为备份。
 - CLI：`memhub migrate --from <旧目录> --to <新目录>`（默认复制+校验；`--move` 在校验通过后删除旧目录）。
 - 其他工具：迁移后更新 `memhub mcp --root <新目录>`、`MEMHUB_ROOT`，或重跑 `memhub install <host> --root <新目录>`。
 

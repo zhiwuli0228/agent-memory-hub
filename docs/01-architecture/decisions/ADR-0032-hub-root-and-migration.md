@@ -20,7 +20,7 @@
 3. **迁移**：`migrateHub(from,to)` 先复制到临时目录，校验 `hub.yaml`/ledger/条目数，
    再原子改名；默认保留旧目录（备份），`--move` 才删除。迁移前检查 writer lease，
    复制后清除新 hub 的 stale lock，并在新 ledger 写 `hub.migrated`。
-4. **一键**：面板「蒸馏 → 记忆根目录」调用 host bridge：复制/校验 → `configEditor.edit`
+4. **一键**：面板顶部「设置」页 → 记忆根目录（全局）调用 host bridge：复制/校验 → `configEditor.edit`
    更新插件 `root` → 插件重载。没有 DSH 时用 `memhub migrate`，其他工具改
    `--root` / `MEMHUB_ROOT` / `memhub install <host> --root`。
 
