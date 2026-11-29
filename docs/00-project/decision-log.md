@@ -19,3 +19,4 @@
 | 2026-11-15 | **ADR-0014**：闭环定案——git 中心仓=审核流水线+权威文本（MR 人审+validate 机审），腾讯风格记忆库=运行时检索（复用），memhub=本地工作站+双闸门 | [ADR-0014](../01-architecture/decisions/ADR-0014-closed-loop-review-pipeline.md) |
 | 2026-11-16 | **ADR-0015**：可定义出口——memhub publish（http/exec/none），API 团队自定义；随后用户定调"接口由项目定义"→ 规范 v1（docs/02-spec）+ 参考服务端落地 | [ADR-0015](../01-architecture/decisions/ADR-0015-definable-outbound-api.md)、[规范](../02-spec/memory-hub-api-v1.md) |
 | 2026-11-16 | **路径 A 定案**：部署参考服务端（examples/memory-hub-server.mjs）作为记忆库；对接文档发布 | [对接指南](../03-usage/memory-hub-deployment.md) |
+| 2026-11-29 | **ADR-0032**：DSH 宿主零配置 root 解析（config → MEMHUB_ROOT → cwd 向上最近 hub → ~/mem-hub）+ `autoInit` 自初始化 + 控制台常开 + 端口由宿主注入客户端（修复「装完后面板打不开」） | [ADR-0032](../01-architecture/decisions/adr-0032-host-hub-root-resolution.md) |

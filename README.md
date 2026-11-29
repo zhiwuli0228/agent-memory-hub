@@ -20,7 +20,7 @@
 install_bundle dsh-agent-memory-hub
 ```
 
-Tool surface: 8 `memory_*` tools (search / get / status / propose / preflight / cite / journal / close-task). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
+Tool surface: 8 `memory_*` tools (search / get / status / propose / preflight / cite / journal / close-task). Zero-config: the plugin creates a hub at `~/mem-hub` on first activation (or uses `root` / `$MEMHUB_ROOT`) and starts the embedded console, so the sidebar panel works right after install (ADR-0032). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
 
 **CLI / MCP server** (Claude Code, OpenCode, Codex, gemini-cli, any MCP host):
 

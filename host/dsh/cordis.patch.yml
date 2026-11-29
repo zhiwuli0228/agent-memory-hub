@@ -1,14 +1,19 @@
 # dsh-agent-memory-hub bundle patch: one host plugin row.
-# root: '' (empty) means the hub directory resolves from $MEMHUB_ROOT, or the
-# session working directory when it contains a hub (hub.yaml), else synthetic.
+# root: '' (empty) means "not configured here" — the adapter then resolves
+# config.root → $MEMHUB_ROOT → the nearest initialized hub at/above the host
+# cwd → ~/mem-hub, and initializes that directory when it does not exist yet
+# (ADR-0032; set `autoInit: false` to stay read-only).
 # Point it at a fixed hub by overriding this row's config in your own profile
 # patch, e.g.:
-#   - override:
-#       id: agent-memory-hub-dsh
-#       config:
-#         root: 'C:\mem\my-hub'
+#   - id: agent-memory-hub-dsh
+#     name: dsh-agent-memory-hub
+#     config:
+#       root: 'C:\mem\my-hub'
 # Coexisting with the legacy dsh-memory-hub plugin? Add `toolConflict: suffix`
 # so tools register as memory_*__amh instead of erroring on name clashes.
+# Sharing a machine with another DSH profile? Give each a distinct `panelPort`
+# (0 = OS-assigned); the Web page learns the console URL from the host, not
+# from a hardcoded 7777.
 - insert:
     - id: agent-memory-hub-dsh
       name: dsh-agent-memory-hub

@@ -1,22 +1,40 @@
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, name as adapterName } from '../../src/index.js'
 import { createHubContext, createTools } from '../../src/tools.js'
-import { initHub, listProposals } from 'agent-memory-hub'
-import type { HostContext, ToolDefinition } from '../../src/host-types.js'
+import { initHub, isHubInitialized, listProposals } from 'agent-memory-hub'
+import {
+  DEFAULT_HUB_DIR,
+  PANEL_BASE_GLOBAL,
+  resolveHubRoot,
+  type HostContext,
+  type IndexInjectionRow,
+  type ToolDefinition,
+} from '../../src/host-types.js'
 
 interface RegisteredHost {
   ctx: HostContext
   tools: Map<string, ToolDefinition>
   logs: string[]
   renderSnapshot(): string
+  emitIndexInject(): IndexInjectionRow[]
+  dispose(): void
 }
+
+/** Hosts created by one test are torn down after it: the adapter binds a real port. */
+const liveHosts: RegisteredHost[] = []
+
+afterEach(() => {
+  for (const host of liveHosts.splice(0)) host.dispose()
+})
 
 function mockHost(): RegisteredHost {
   const tools = new Map<string, ToolDefinition>()
   const logs: string[] = []
+  const disposers: Array<() => void> = []
+  const indexListeners: Array<(table: IndexInjectionRow[]) => void> = []
   type SnapshotText = (context: { agent?: { session?: { header?: { cwd?: string } } } }) => string
   let promptText: SnapshotText | undefined
   const ctx: HostContext = {
@@ -31,8 +49,18 @@ function mockHost(): RegisteredHost {
       info: (message) => logs.push(`info: ${message}`),
       warn: (message) => logs.push(`warn: ${message}`),
     },
+    // Mirrors cordis: the callback runs now, its returned cleanup runs later.
     effect: (dispose) => {
-      void dispose
+      const cleanup = dispose()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+    },
+    on: (event, listener) => {
+      if (event !== 'webserver/index-inject') return () => {}
+      indexListeners.push(listener)
+      return () => {
+        const index = indexListeners.indexOf(listener)
+        if (index >= 0) indexListeners.splice(index, 1)
+      }
     },
     systemPrompt: {
       context: (options) => {
@@ -43,7 +71,7 @@ function mockHost(): RegisteredHost {
       },
     },
   }
-  return {
+  const host: RegisteredHost = {
     ctx,
     tools,
     logs,
@@ -51,13 +79,36 @@ function mockHost(): RegisteredHost {
       if (promptText === undefined) throw new Error('snapshot text provider not registered')
       return promptText({ agent: { session: { header: { cwd: process.cwd() } } } })
     },
+    emitIndexInject: () => {
+      const table: IndexInjectionRow[] = []
+      for (const listener of indexListeners) listener(table)
+      return table
+    },
+    dispose: () => {
+      for (const dispose of disposers.splice(0).reverse()) dispose()
+    },
   }
+  liveHosts.push(host)
+  return host
 }
 
 function seededRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'amh-dsh-'))
   initHub(root)
   return root
+}
+
+/** Wait until the embedded console has a real bound port (panelPort: 0). */
+async function waitForPanelBase(host: RegisteredHost): Promise<string> {
+  await vi.waitFor(() => {
+    expect(host.logs.some((log) => log.includes('panel console serving at'))).toBe(true)
+  })
+  const row = host.emitIndexInject().find((entry) => entry.name === PANEL_BASE_GLOBAL)
+  const base = row?.value
+  if (typeof base !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+$/.test(base) || base.endsWith(':0')) {
+    throw new Error(`unexpected panel base: ${JSON.stringify(base)}`)
+  }
+  return base
 }
 
 /** Host output contract: tool values must be lossless JSON — no undefined
@@ -80,7 +131,7 @@ describe('DSH adapter registration', () => {
     const root = seededRoot()
     process.chdir(root)
     const host = mockHost()
-    apply(host.ctx, { root })
+    apply(host.ctx, { root, panelPort: 0 })
     expect(host.tools.has('memory_search')).toBe(true)
     expect(host.tools.has('memory_propose')).toBe(true)
     expect(host.tools.has('memory_preflight')).toBe(true)
@@ -91,13 +142,28 @@ describe('DSH adapter registration', () => {
     expect(adapterName).toBe('agent-memory-hub-dsh')
   })
 
-  it('disables itself with a warning when the hub is not initialized', () => {
+  it('creates an absent hub instead of silently disabling itself (ADR-0032)', () => {
     const root = mkdtempSync(join(tmpdir(), 'amh-dsh-empty-'))
     process.chdir(root)
     const host = mockHost()
-    apply(host.ctx, { root })
+    apply(host.ctx, { root, panelPort: 0 })
+    // The reported bug: this used to register nothing and leave the console
+    // unbound, so the GUI panel could only ever show an offline screen.
+    expect(host.tools.size).toBe(8)
+    expect(isHubInitialized(root)).toBe(true)
+    expect(host.logs.some((log) => log.includes('is now initialized'))).toBe(true)
+  })
+
+  it('autoInit:false stays disabled and says exactly what to run', () => {
+    const root = mkdtempSync(join(tmpdir(), 'amh-dsh-no-init-'))
+    process.chdir(root)
+    const host = mockHost()
+    apply(host.ctx, { root, panelPort: 0, autoInit: false })
     expect(host.tools.size).toBe(0)
-    expect(host.logs.some((log) => log.includes('not initialized'))).toBe(true)
+    expect(isHubInitialized(root)).toBe(false)
+    const warning = host.logs.find((log) => log.includes('autoInit is off'))
+    expect(warning).toContain('memhub init --root')
+    expect(warning).toContain(root)
   })
 
   it('toolConflict=skip keeps the existing registration (predecessor coexistence)', () => {
@@ -111,7 +177,7 @@ describe('DSH adapter registration', () => {
       output: { schema: {}, render: () => [{ type: 'text' as const, text: '' }] },
       execute: () => ({}),
     })
-    apply(host.ctx, { root, toolConflict: 'skip' })
+    apply(host.ctx, { root, panelPort: 0, toolConflict: 'skip' })
     // The predecessor's memory_search survives untouched.
     expect(host.tools.get('memory_search')?.description).toBe('predecessor tool')
     // Ours land only for non-conflicting names.
@@ -130,7 +196,7 @@ describe('DSH adapter registration', () => {
       output: { schema: {}, render: () => [{ type: 'text' as const, text: '' }] },
       execute: () => ({}),
     })
-    apply(host.ctx, { root, toolConflict: 'suffix' })
+    apply(host.ctx, { root, panelPort: 0, toolConflict: 'suffix' })
     expect(host.tools.get('memory_search')?.description).toBe('predecessor tool')
     expect(host.tools.has('memory_search__amh')).toBe(true)
   })
@@ -213,7 +279,7 @@ describe('DSH adapter registration', () => {
     const root = seededRoot()
     process.chdir(root)
     const host = mockHost()
-    apply(host.ctx, { root })
+    apply(host.ctx, { root, panelPort: 0 })
     // No pending proposals yet: the snapshot must not nag.
     expect(host.renderSnapshot()).not.toContain('待审批')
     const hubCtx = createHubContext({ root })
@@ -223,7 +289,7 @@ describe('DSH adapter registration', () => {
     // Throttle is 30s; force a fresh render by waiting? No — text is computed
     // lazily per call, but lastText caches. Reset by using a fresh host.
     const host2 = mockHost()
-    apply(host2.ctx, { root })
+    apply(host2.ctx, { root, panelPort: 0 })
     const snapshot = host2.renderSnapshot()
     expect(snapshot).toContain('待审批 1 条提案')
   })
@@ -328,6 +394,51 @@ describe('DSH adapter registration', () => {
     const legacy = (await run('memory_get', { id: 'DEC-999999' })) as { frontmatter: Record<string, unknown> }
     expect(legacy.frontmatter).not.toHaveProperty('created')
     expect(legacy.frontmatter).not.toHaveProperty('updated')
+  })
+})
+
+describe('hub root resolution (ADR-0032)', () => {
+  it('prefers explicit config, then MEMHUB_ROOT, then the nearest hub above the cwd, then ~/mem-hub', () => {
+    const home = mkdtempSync(join(tmpdir(), 'amh-home-'))
+    const env = { MEMHUB_ROOT: 'D:/env-hub' }
+
+    expect(resolveHubRoot({ root: 'D:/explicit-hub' }, { cwd: home, home, env })).toBe('D:/explicit-hub')
+    expect(resolveHubRoot({}, { cwd: home, home, env })).toBe('D:/env-hub')
+
+    // A project-local hub is discovered upwards — the adapter never invents
+    // one inside the project, it only accepts one that already exists.
+    const project = seededRoot()
+    const nested = join(project, 'packages', 'app')
+    mkdirSync(nested, { recursive: true })
+    expect(resolveHubRoot({}, { cwd: nested, home, env: {} })).toBe(resolve(project))
+
+    // Nothing anywhere: the per-user default, same as `memhub install`.
+    expect(resolveHubRoot({}, { cwd: home, home, env: {} })).toBe(join(home, DEFAULT_HUB_DIR))
+  })
+
+  it('treats an empty root string as "not configured"', () => {
+    const home = mkdtempSync(join(tmpdir(), 'amh-home-empty-'))
+    expect(resolveHubRoot({ root: '' }, { cwd: home, home, env: {} })).toBe(join(home, DEFAULT_HUB_DIR))
+  })
+})
+
+describe('embedded console (ADR-0012, ADR-0032)', () => {
+  it('binds a port and publishes its URL to the page instead of assuming 7777', async () => {
+    const root = seededRoot()
+    process.chdir(root)
+    const host = mockHost()
+    apply(host.ctx, { root, panelPort: 0 })
+
+    const base = await waitForPanelBase(host)
+    const response = await fetch(`${base}/api/inbox`)
+    expect(response.status).toBe(200)
+    const payload = (await response.json()) as { total: number }
+    expect(payload.total).toBe(0)
+
+    // The panel's data source belongs to the plugin's lifetime, not the process.
+    host.dispose()
+    await new Promise((done) => setTimeout(done, 100))
+    await expect(fetch(`${base}/api/inbox`)).rejects.toThrow()
   })
 })
 

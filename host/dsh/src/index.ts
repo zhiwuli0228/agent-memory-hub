@@ -1,6 +1,13 @@
 import { execSync } from 'node:child_process'
 import * as hub from 'agent-memory-hub'
-import { resolveHubRoot, type AdapterConfig, type HostContext, type ToolDefinition } from './host-types.js'
+import {
+  PANEL_BASE_GLOBAL,
+  describeHubState,
+  resolveHubRoot,
+  type AdapterConfig,
+  type HostContext,
+  type ToolDefinition,
+} from './host-types.js'
 import { createTools, createHubContext } from './tools.js'
 
 /**
@@ -14,6 +21,11 @@ import { createTools, createHubContext } from './tools.js'
  * so the DSH sidebar panel always has its audited data source — no manual
  * `memhub serve` step. Port conflicts (a user-started serve, another session)
  * are tolerated: we skip and the existing server keeps serving.
+ *
+ * Zero-config contract (ADR-0032): a hub that does not exist yet is created at
+ * the resolved root (~/mem-hub by default) instead of silently disabling the
+ * plugin. The old behaviour left the console unbound and the GUI panel showing
+ * an offline screen with no way to recover from inside DSH.
  */
 
 export const name = 'agent-memory-hub-dsh'
@@ -23,7 +35,7 @@ function resolvePanelPort(config?: AdapterConfig): number {
   const raw = config?.panelPort ?? process.env['DSH_AMH_PANEL_PORT']
   if (raw === undefined || raw === null || raw === '') return 7777
   const port = Number(raw)
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
     // eslint-disable-next-line no-console
     console.warn(`agent-memory-hub-dsh: invalid panel port ${JSON.stringify(raw)}, using 7777`)
     return 7777
@@ -31,7 +43,35 @@ function resolvePanelPort(config?: AdapterConfig): number {
   return port
 }
 
-function listenWithRetry(ctx: HostContext, state: ReturnType<typeof hub.createApiState>, port: number, attempts = 4): void {
+/** Live console address; the client panel reads it from the injected global. */
+interface PanelTarget {
+  base: string
+}
+
+/**
+ * Publish the console URL into every rendered Web page, so the client half
+ * never has to assume 7777 (which breaks as soon as `panelPort` is set).
+ * Read fresh at emit time: a `panelPort: 0` listener learns its port later.
+ */
+function publishPanelBase(ctx: HostContext, target: PanelTarget): void {
+  if (typeof ctx.on !== 'function') return
+  ctx.effect?.(() => {
+    const off = ctx.on?.('webserver/index-inject', (table) => {
+      table.push({ kind: 'global', name: PANEL_BASE_GLOBAL, value: target.base })
+    })
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, `${name}-panel-base`)
+}
+
+function listenWithRetry(
+  ctx: HostContext,
+  state: ReturnType<typeof hub.createApiState>,
+  port: number,
+  target: PanelTarget,
+  attempts = 4,
+): void {
   let server: ReturnType<typeof hub.startServer>
   try {
     server = hub.startServer(state, { port, host: '127.0.0.1' })
@@ -39,12 +79,19 @@ function listenWithRetry(ctx: HostContext, state: ReturnType<typeof hub.createAp
     if (attempts > 1) {
       // The previous mount's server may still be draining keep-alive
       // connections; its teardown closes them, so retry shortly.
-      setTimeout(() => listenWithRetry(ctx, state, port, attempts - 1), 1000)
+      setTimeout(() => listenWithRetry(ctx, state, port, target, attempts - 1), 1000)
       return
     }
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server failed to start: ${error instanceof Error ? error.message : String(error)}`)
     return
   }
+  server.once('listening', () => {
+    const address = server.address()
+    if (address !== null && typeof address === 'object') {
+      target.base = `http://127.0.0.1:${address.port}`
+    }
+    ctx.logger?.info(`agent-memory-hub-dsh: panel console serving at ${target.base}/`)
+  })
   server.on('error', (error: NodeJS.ErrnoException) => {
     if (error.code === 'EADDRINUSE') {
       ctx.logger?.info(`agent-memory-hub-dsh: panel port ${port} already serving — reusing it`)
@@ -52,7 +99,6 @@ function listenWithRetry(ctx: HostContext, state: ReturnType<typeof hub.createAp
     }
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server error: ${error.message}`)
   })
-  ctx.logger?.info(`agent-memory-hub-dsh: panel console serving at http://127.0.0.1:${port}/`)
   ctx.effect?.(() => () => {
     try {
       // close() alone waits for keep-alive connections to drain, which can
@@ -66,24 +112,56 @@ function listenWithRetry(ctx: HostContext, state: ReturnType<typeof hub.createAp
 }
 
 function startPanelServer(ctx: HostContext, root: string, config?: AdapterConfig): void {
+  const port = resolvePanelPort(config)
+  const target: PanelTarget = { base: `http://127.0.0.1:${port}` }
   try {
     const state = hub.createApiState(root)
-    listenWithRetry(ctx, state, resolvePanelPort(config))
+    publishPanelBase(ctx, target)
+    listenWithRetry(ctx, state, port, target)
   } catch (error) {
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server failed to start: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-export function apply(ctx: HostContext, config?: AdapterConfig): void {
+/**
+ * Resolve the hub root, creating it when absent. Returns undefined only when
+ * the operator opted out (`autoInit: false`) or creation failed — the one case
+ * where staying disabled is the honest answer.
+ * @param ctx - host context (logging only).
+ * @param config - loader row config.
+ * @returns the usable hub root, or undefined.
+ */
+function ensureHub(ctx: HostContext, config?: AdapterConfig): string | undefined {
   const root = resolveHubRoot(config)
-  if (!hub.isHubInitialized(root)) {
-    ctx.logger?.warn(
-      `agent-memory-hub-dsh: hub not initialized at ${root} — memory tools disabled until \`memhub init --root ${root}\` runs`,
-    )
-    return
+  if (hub.isHubInitialized(root)) {
+    ctx.logger?.info(`agent-memory-hub-dsh: using ${describeHubState(root)}`)
+    return root
   }
+  if (config?.autoInit === false) {
+    ctx.logger?.warn(
+      `agent-memory-hub-dsh: ${describeHubState(root)} — autoInit is off, so memory tools and the console stay disabled (run \`memhub init --root ${root}\`)`,
+    )
+    return undefined
+  }
+  try {
+    const created = hub.initHub(root)
+    ctx.logger?.info(
+      `agent-memory-hub-dsh: ${describeHubState(root)} is now initialized${created.created.length > 0 ? ` (created ${created.created.join(', ')})` : ''}`,
+    )
+    return root
+  } catch (error) {
+    ctx.logger?.warn(
+      `agent-memory-hub-dsh: cannot initialize hub at ${root}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return undefined
+  }
+}
+
+export function apply(ctx: HostContext, config?: AdapterConfig): void {
+  const root = ensureHub(ctx, config)
+  if (root === undefined) return
   startPanelServer(ctx, root, config)
-  const hubCtx = createHubContext(config)
+  const hubCtx = createHubContext(config, root)
   const conflict = config?.toolConflict ?? 'skip'
   const disposers: Array<() => void> = []
   for (const definition of createTools(hubCtx)) {
