@@ -5,7 +5,7 @@
  * (a rollback copy), and `--move` is explicit.
  */
 
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { HubError, ErrorCode } from './errors.js'
 import { isHubInitialized, LOCK_FILE } from './hub.js'
@@ -102,11 +102,17 @@ export function ensureParentDirectory(dir: string): void {
  * Copy a hub to `to`, verify the copy, ledger the migration in the new hub,
  * and optionally remove the source. Refuses to overwrite anything.
  *
- * A destination folder the person already created is supported: the verified
- * copy is moved *into* the existing empty folder instead of deleting and
- * replacing it. That is both what people expect ("I made the folder, now point
- * the app at it") and the only flow that works on Windows while Explorer has
- * that folder open — deleting or renaming over it fails with EPERM.
+ * The copy goes **entry by entry into the destination folder**, which is
+ * created first. That shape is forced by two Windows behaviours confirmed on
+ * Windows 11 / Node 24:
+ *   - `dirname('D:\memory')` is `'D:\'`, and `mkdir` on a drive root answers
+ *     EPERM, so the parent is only created when missing;
+ *   - cross-volume `cpSync` onto a destination **directly under a drive root**
+ *     fails with `EPERM ... The function is incorrect`, while copying each
+ *     child into an already-existing `D:\memory` works.
+ * A destination folder the person already created is therefore first-class:
+ * its entries are filled in, and the folder itself (owner/ACLs) is never
+ * deleted or replaced — the same flow also survives Explorer holding it open.
  */
 export function migrateHub(fromInput: string, toInput: string, options: MigrateHubOptions = {}): MigrateHubResult {
   const from = resolve(fromInput)
@@ -126,40 +132,30 @@ export function migrateHub(fromInput: string, toInput: string, options: MigrateH
     throw new HubError(ErrorCode.E_VALIDATION, `destination is not empty: ${to}`, { to })
   }
   ensureParentDirectory(dirname(to))
-  const destinationExists = existsSync(to)
-  const staging = `${to}.migrating-${Date.now().toString(36)}`
-  try {
+  const destinationCreated = !existsSync(to)
+  if (destinationCreated) {
     try {
-      cpSync(from, staging, { recursive: true, errorOnExist: false, force: false, preserveTimestamps: true })
+      mkdirSync(to)
     } catch (error) {
-      throw describeFsFailure(error, to, 'could not copy the hub into')
+      throw describeFsFailure(error, to, 'could not create')
     }
-    if (!isHubInitialized(staging)) {
+  }
+  const copied: string[] = []
+  try {
+    for (const name of readdirSync(from)) {
+      const target = join(to, name)
+      try {
+        cpSync(join(from, name), target, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true })
+      } catch (error) {
+        throw describeFsFailure(error, to, 'could not copy the hub into')
+      }
+      copied.push(target)
+    }
+    if (!isHubInitialized(to)) {
       throw new HubError(ErrorCode.E_VALIDATION, 'copy verification failed: hub.yaml/ledger missing in destination')
     }
-    const entries = listEntries(staging).length
-    const proposals = listProposals(staging).length
-    if (destinationExists) {
-      // Move the verified copy into the folder the person created. Entry-by-entry
-      // rename keeps the folder itself (and its ACLs) intact.
-      for (const name of readdirSync(staging)) {
-        try {
-          renameSync(join(staging, name), join(to, name))
-        } catch (error) {
-          throw describeFsFailure(error, to, 'could not move the verified copy into')
-        }
-      }
-      try { rmSync(staging, { recursive: true, force: true }) } catch { /* empty staging shell */ }
-      if (!isHubInitialized(to)) {
-        throw new HubError(ErrorCode.E_VALIDATION, `copy verification failed after moving into ${to}`)
-      }
-    } else {
-      try {
-        renameSync(staging, to)
-      } catch (error) {
-        throw describeFsFailure(error, to, 'could not rename the verified copy to')
-      }
-    }
+    const entries = listEntries(to).length
+    const proposals = listProposals(to).length
     // A copied lease belongs to the old process; the new hub must start free.
     try { rmSync(join(to, LOCK_FILE), { force: true }) } catch { /* no lock copied */ }
     const result: MigrateHubResult = {
@@ -184,10 +180,13 @@ export function migrateHub(fromInput: string, toInput: string, options: MigrateH
     if (options.move === true) rmSync(from, { recursive: true, force: true })
     return result
   } catch (error) {
-    try {
-      if (existsSync(staging)) rmSync(staging, { recursive: true, force: true })
-    } catch {
-      // leave the staging directory for manual inspection
+    // Leave the destination as close to how we found it as possible: drop only
+    // what this call copied, then the folder itself when we created it.
+    for (const target of copied.reverse()) {
+      try { rmSync(target, { recursive: true, force: true }) } catch { /* keep for inspection */ }
+    }
+    if (destinationCreated) {
+      try { rmSync(to, { recursive: false, force: true }) } catch { /* not empty or already gone */ }
     }
     throw error
   }
