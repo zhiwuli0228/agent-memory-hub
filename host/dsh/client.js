@@ -10,6 +10,10 @@
  * When `memhub serve` is not running, the panel shows recovery guidance and
  * keeps polling, so it lights up on its own the moment you start the server.
  * No network beyond 127.0.0.1 is touched.
+ *
+ * The console URL is not assumed: the host adapter publishes it as
+ * `globalThis.__MEMHUB_PANEL_BASE__` on every page render, because `panelPort`
+ * is configurable. The literal below only covers a host that injects no row.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-agent-memory-hub',
@@ -17,7 +21,9 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const PANEL_ID = 'agent-memory-hub-panel'
-    const SERVE_BASE = 'http://127.0.0.1:7777'
+    const injected = globalThis.__MEMHUB_PANEL_BASE__
+    const SERVE_BASE = (typeof injected === 'string' && injected !== '' ? injected : 'http://127.0.0.1:7777')
+      .replace(/\/+$/, '')
 
     function PanelIcon() {
       // Memory-hub mark: a stacked database/disc glyph — reads at 20px.
@@ -71,7 +77,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { fontSize: 34 } }, PanelIcon()),
         h('div', { style: { fontSize: 16, fontWeight: 600 } }, status === 'probing' ? '正在连接记忆中枢…' : '本地控制台尚未就绪'),
         h('div', { style: { fontSize: 13, opacity: 0.75, lineHeight: 1.7, maxWidth: 460 } },
-          'DSH 宿主会自动启动本地控制台（127.0.0.1:7777），重启 DSH 或稍等片刻即可；也可以在任意终端手动运行下面的命令立即启动。每 5 秒自动重试：'),
+          `DSH 宿主会自动启动本地控制台（${SERVE_BASE}），重启 DSH 或稍等片刻即可；也可以在任意终端手动运行下面的命令立即启动。每 5 秒自动重试：`),
         h('code', { style: {
           padding: '8px 14px', borderRadius: 8, fontSize: 13,
           background: 'rgba(127,127,127,0.14)', userSelect: 'all',
@@ -135,8 +141,8 @@ window.__ModuleLoader__.load({
           return
         }
         const port = Number(draft.panelPort)
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          setStatus('端口必须是 1–65535 的整数。')
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          setStatus('端口必须是 0–65535 的整数（0 = 系统分配）。')
           return
         }
         setStatus('保存中…')
@@ -171,7 +177,7 @@ window.__ModuleLoader__.load({
         row('root（绝对路径）', input('root', draft.root, (v) => setDraft((d) => ({ ...d, root: v })), 'text'),
           '例如 D:\\mem\\my-hub；目录不存在时先运行 memhub init --root <路径>。'),
         row('面板端口', input('port', String(draft.panelPort), (v) => setDraft((d) => ({ ...d, panelPort: v })), 'number'),
-          '默认 7777；同一台机器多个 DSH profile 必须错开。'),
+          '默认 7777；0 = 系统分配；同一台机器多个 DSH profile 必须错开。'),
         row('工具冲突', h('select', {
           key: 'tc', value: draft.toolConflict,
           onChange: (e) => setDraft((d) => ({ ...d, toolConflict: e.target.value })),

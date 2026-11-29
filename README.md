@@ -23,34 +23,30 @@ install_bundle dsh-agent-memory-hub
 
 Tool surface: 9 `memory_*` tools (search / get / status / propose / preflight / cite / close-task / dejavu / distill). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
 
-## Memory root (global) — set it explicitly
+## Memory root (global) — zero-config, or set it explicitly
 
 The hub root is **one global directory**, not per-session and not a distillation setting:
 every tool, the dashboard, and every scheduled batch read/write the same root.
 
+Resolution order (ADR-0032): `config.root` → `$MEMHUB_ROOT` → nearest initialized hub at or
+above the host cwd → `~/mem-hub`. The plugin initializes the resolved root on first
+activation (`autoInit` default true), so a fresh install works without any CLI. Set
+`autoInit: false` to keep it read-only.
+
 **DSH:** Settings → Plugins → Agent Memory Hub (bundle) → the **记忆中枢** plugin row →
 **Configure**. Set `root` to an absolute path, e.g. `D:\mem\my-hub`; `panelPort`,
-`toolConflict`, and `distillSchedule` live on the same page. The row configuration is
-global (one hub for all sessions). **DSH-only installs need no `memhub` CLI**: if `root`
-points at a missing or empty directory, the plugin creates the hub template on activation;
-a non-empty directory without `hub.yaml` is refused rather than overwritten.
-
-If the CLI is installed (`npm i -g agent-memory-hub`), you can also initialize explicitly:
-
-```sh
-memhub init --root D:\mem\my-hub
-```
+`toolConflict`, `autoInit`, and `distillSchedule` live on the same page. The row
+configuration is global (one hub for all sessions). DSH-only installs need no `memhub` CLI;
+only non-DSH hosts need it (`npm i -g agent-memory-hub` or `npx agent-memory-hub`).
 
 The dashboard exposes the same value at **Settings (top-level tab) → 记忆根目录（全局）**;
-migration is there too, not under Distillation. If `root` is empty the legacy fallback is
-`$MEMHUB_ROOT` → current working directory; an uninitialized path disables the tools with
-a clear log instead of silently moving the hub.
+migration is there too, not under Distillation.
 
 **One-click migration (dashboard):** Settings → 记忆根目录（全局）→ new absolute path →
 **迁移并切换**. It copies and verifies the whole hub, updates the DSH plugin `root`, then
 reloads; the old directory is kept as a backup.
 
-**CLI (DSH or any other tool):**
+**CLI (non-DSH hosts; install it first):**
 
 ```sh
 memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub   # copy + verify, keep old
@@ -58,10 +54,9 @@ memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub --move  # delete old af
 ```
 
 After migration point every other host at the new path with `memhub mcp --root <new>` or
-`memhub install <host> --root <new>` (the CLI is only for non-DSH hosts; install it with
-`npm i -g agent-memory-hub`, or use `npx agent-memory-hub`). Prefer per-command `--root`;
-do **not** set a machine-wide `MEMHUB_ROOT` — it is only a legacy fallback and ignored
-whenever the DSH plugin has an explicit `root`.
+`memhub install <host> --root <new>`. Prefer per-command `--root`; do **not** set a
+machine-wide `MEMHUB_ROOT` — it is only a legacy fallback and ignored whenever the DSH
+plugin has an explicit `root`.
 Full guide: [docs/03-usage/configure-root-and-migrate.md](docs/03-usage/configure-root-and-migrate.md).
 
 **Not on DSH?** The same batch runs on multica / cron / CI through `memhub mcp` or `memhub distill prompt` — see [portable-scheduler.md](docs/03-usage/portable-scheduler.md).

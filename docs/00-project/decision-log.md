@@ -20,3 +20,5 @@
 | 2026-11-16 | **ADR-0015**：可定义出口——memhub publish（http/exec/none），API 团队自定义；随后用户定调"接口由项目定义"→ 规范 v1（docs/02-spec）+ 参考服务端落地 | [ADR-0015](../01-architecture/decisions/ADR-0015-definable-outbound-api.md)、[规范](../02-spec/memory-hub-api-v1.md) |
 | 2026-11-16 | **路径 A 定案**：部署参考服务端（examples/memory-hub-server.mjs）作为记忆库；对接文档发布 | [对接指南](../03-usage/memory-hub-deployment.md) |
 | 2026-11-29 | **ADR-0031**：定时蒸馏——配置在面板（schedule/model/scope/thresholds）、执行在宿主（DSH schedule + agent.model.select，外部调度器可替代）、批次 `RUN-xxxx` + 独立「蒸馏审核」队列、`finish` 才推水位 | [ADR-0031](../01-architecture/decisions/ADR-0031-scheduled-distillation.md)、[调研报告](../04-development/distill-research-report-2026-11-29.md) |
+| 2026-11-29 | **ADR-0032**：DSH 宿主零配置 root 解析（config → MEMHUB_ROOT → cwd 向上最近 hub → ~/mem-hub）+ `autoInit` 自初始化 + 控制台常开 + 端口由宿主注入客户端（修复「装完后面板打不开」）；面板全局设置页提供 root 与一键迁移 | [ADR-0032](../01-architecture/decisions/adr-0032-host-hub-root-resolution.md)、[根目录与迁移](../03-usage/configure-root-and-migrate.md) |
+| 2026-11-29 | **ADR-0033**：记忆根目录的显式配置与一键迁移（staged copy + verify、`--move`、面板全局「设置」页、其他工具 `--root`） | [ADR-0033](../01-architecture/decisions/ADR-0033-hub-root-config-and-migration.md) |

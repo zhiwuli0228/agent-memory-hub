@@ -19,6 +19,14 @@ describe('dsh client surface (client.js)', () => {
     expect(src).toContain('setInterval') // auto-retry lights the panel up
   })
 
+  it('learns the console URL from the host instead of assuming a fixed port', () => {
+    // The adapter publishes `globalThis.__MEMHUB_PANEL_BASE__` because
+    // panelPort is configurable; a hardcoded probe made the panel permanently
+    // offline as soon as anything but 7777 was configured (ADR-0032).
+    expect(src).toContain('__MEMHUB_PANEL_BASE__')
+    expect(src).toMatch(/typeof injected === 'string'/)
+  })
+
   it('is a module-loader factory with a slots-only injection and cleanup-safe polling', () => {
     expect(src).toContain('window.__ModuleLoader__.load')
     expect(src).toContain("id: 'dsh-agent-memory-hub'")

@@ -7,48 +7,63 @@
 DSH 内（插件管理 / `plugin_manager`）：
 
 ```
-install_bundle dsh-agent-memory-hub@0.1.0
+install_bundle dsh-agent-memory-hub
 ```
 
-或任何 npm 客户端：`npm i dsh-agent-memory-hub`
+或任何 npm 客户端：`npm i dsh-agent-memory-hub`，重启 DSH。**不需要先手动初始化 hub**：
+插件首次激活时会自己建一个（默认 `~/mem-hub`），并把侧栏「记忆中枢」面板的数据源
+（`127.0.0.1:7777`）一起启动。
 
 ## 配置（明确设置记忆根目录）
 
-DSH **Settings → Plugins → Agent Memory Hub**（bundle 页）→ 该 bundle 下的 **记忆中枢** 插件行 → 行上的 **「配置」/齿轮** 就是唯一入口：
+DSH **Settings → Plugins → Agent Memory Hub**（bundle 页）→ 该 bundle 下的 **记忆中枢** 插件行 → 行上的 **「配置」/齿轮** 就是入口：
 
 | 字段 | 说明 |
 |---|---|
-| `root` | **记忆根目录（绝对路径）**。留空 = `$MEMHUB_ROOT` 或当前工作目录（兼容旧装法）；新机器建议填固定路径，如 `D:\mem\my-hub`。目录不存在/为空会自动初始化 |
-| `panelPort` | 审核面板端口，默认 7777；同一台机器多个 profile 要错开 |
+| `root` | **记忆根目录（绝对路径）**。留空走下面的零配置解析；新机器建议填固定路径，如 `D:\mem\my-hub` |
+| `panelPort` | 审核面板端口，默认 7777；`0` = OS 分配；同一台机器多个 profile 要错开 |
 | `toolConflict` | 与旧 `dsh-memory-hub` 等重名时：`skip` 保留现有工具，`suffix` 注册为 `memory_*__amh` |
+| `autoInit` | root 不存在时自动建 hub（默认 true）；`false` 保持只读，未初始化则禁用并打印自救命令 |
 | `distillSchedule` | 是否把定时蒸馏配置同步为 DSH schedule 任务 |
 
-> 这个配置页由本插件的 client half 注册 `plugins.row.config` 渲染；只导出 Host `Config` 不会自动出现行内「配置」按钮。升级到 0.1.62 后刷新 DSH 页面即可看到。
+> 这个配置页由本插件的 client half 注册 `plugins.row.config` 渲染；只导出 Host `Config` 不会自动出现行内「配置」按钮。升级后刷新 DSH 页面即可看到。
 
-首次使用：
+root 解析顺序（ADR-0032）：
 
-**DSH-only 不需要 `memhub` CLI**：把 `root` 填成缺失或空的绝对路径，插件激活时会自动初始化 hub 模板；目录里已有其它文件但没有 `hub.yaml` 时会拒绝并告警。只有你想用 CLI 时才需要 `npm i -g agent-memory-hub`，然后可选：
+1. 本行 `config.root`
+2. `$MEMHUB_ROOT`
+3. 从宿主进程 cwd 向上最近的已初始化 hub（只发现，不创建）
+4. `~/mem-hub`（与 `memhub install` 同一默认落点）
 
-```sh
-memhub init --root D:\mem\my-hub
-```
+解析结果尚未初始化时，插件会调用 `initHub()` 补齐目录骨架（幂等，只建目录 / `hub.yaml` / 账本文件，不写任何知识条目）。`autoInit: false` 时保持只读并打印 `memhub init --root <root>`。
 
-然后在插件设置里把 `root` 填成同一路径；插件重载后工具才注册。`root` 未初始化/非空时插件会在日志里明确提示，不静默落到别处。
+**DSH-only 不需要 `memhub` CLI**；只有独立 CLI/MCP 宿主才需要 `npm i -g agent-memory-hub`（或 `npx agent-memory-hub`）。不要设机器级 `MEMHUB_ROOT`，其他工具优先 `--root`。
+
+多 profile（desktop + web 同机）不要共用端口：给其中一个 `panelPort`（或环境变量 `DSH_AMH_PANEL_PORT`）设不同值。控制台地址由宿主注入页面（`globalThis.__MEMHUB_PANEL_BASE__`），客户端不需要猜端口；`0` 表示交给 OS 分配。
 
 ### 一键迁移
 
 - 面板顶部 **「设置」页 → 记忆根目录（全局）** → 填新绝对路径 → **迁移并切换**：复制并校验整个 hub、更新 DSH 插件 `root`、插件重启；旧目录保留为备份。
-- CLI（仅非 DSH 宿主需要；先 `npm i -g agent-memory-hub` 或用 `npx agent-memory-hub`）：`memhub migrate --from <旧目录> --to <新目录>`（默认复制+校验；`--move` 在校验通过后删除旧目录）。
-- 其他工具：迁移后用 `memhub mcp --root <新目录>` 或 `memhub install <host> --root <新目录>`。**不要设机器级 `MEMHUB_ROOT`**，优先 `--root`。
+- CLI（仅非 DSH 宿主需要）：`memhub migrate --from <旧目录> --to <新目录>`（默认复制+校验；`--move` 在校验通过后删除旧目录）。
+- 其他工具：迁移后用 `memhub mcp --root <新目录>` 或 `memhub install <host> --root <新目录>`，优先 `--root`。
+
+## 诊断
+
+侧栏面板打不开时，看宿主日志里的 `agent-memory-hub-dsh:` 行：
+
+- `using hub: <path>` / `... is now initialized` — 正常；
+- `autoInit is off` — 保持只读，按提示跑 `memhub init --root <root>`；
+- `panel console serving at http://127.0.0.1:<port>/` — 控制台已绑定；
+- `panel port <p> already serving — reusing it` — 同机已有实例，面板会连那个。
 
 ## 工具面（9 个）
 
 | 工具 | 作用 |
-|---|---|
+| --- | --- |
 | `memory_search` / `memory_get` | 本地检索（CJK 分词 + 倒排 + BM25-lite）/ 读单条 |
 | `memory_status` | 自检 + **数据新鲜度**（lastPullAt/lastPublishedAt/lastExtractAt）|
-| `memory_propose` | 创建候选提案（**永不直接写 knowledge/**，人工批准闸门）|
-| `memory_preflight` | 手动刷新 L0 上下文包 |
+| `memory_propose` | 创建候选提案（**永不直接写 knowledge/**，人工批准闸门） |
+| `memory_preflight` | 上下文注入（L0 静态包） |
 | `memory_cite` / `memory_close_task` | 引用记账 / 任务收尾 |
 | `memory_dejavu` | 会话去重索引（token + preview，不存正文）|
 | `memory_distill` | 定时蒸馏编排（ADR-0031）：status/due/start/material/curate/finish/fail/queue/config；hub 不调模型，产物进「蒸馏审核」|

@@ -18,8 +18,10 @@ interface HubContext {
   metrics: hub.SearchMetrics
 }
 
-export function createHubContext(config?: AdapterConfig): HubContext {
-  const root = resolveHubRoot(config)
+export function createHubContext(config?: AdapterConfig, rootOverride?: string): HubContext {
+  // apply() resolves (and, when needed, creates) the hub once; reuse that exact
+  // root so tool calls and the console can never disagree about the directory.
+  const root = rootOverride ?? resolveHubRoot(config)
   const workspace = hub.resolveWorkspace(process.cwd())
   const index = hub.preflightIndex(root)
   return { root, workspace, index, metrics: hub.emptyMetrics(index) }
