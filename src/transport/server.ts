@@ -591,6 +591,93 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           return ok({ proposalId: proposal.id, nextStep: 'central review via inbox' })
         })
       }
+      case 'POST /api/scenarios': {
+        const title = String(body?.['title'] ?? '').trim()
+        const summary = String(body?.['summary'] ?? '').trim()
+        const bodyText = String(body?.['body'] ?? '').trim()
+        const refs = Array.isArray(body?.['refs']) ? (body['refs'] as unknown[]).map(String) : []
+        if (title === '' || summary === '' || refs.length === 0) return bad(400, 'scenario requires title, summary and refs')
+        for (const ref of refs) {
+          try { getEntry(state.hubRoot, ref) } catch { return bad(400, `scenario ref does not exist: ${ref}`) }
+        }
+        const rawScope = body?.['scope'] as { level?: string; domainId?: string; workspaceId?: string } | undefined
+        const scope: KnowledgeScope = rawScope?.level === 'global'
+          ? { level: 'global' }
+          : rawScope?.level === 'domain' && typeof rawScope.domainId === 'string' && rawScope.domainId !== ''
+            ? { level: 'domain', domainId: rawScope.domainId }
+            : { level: 'project', workspaceId: state.workspace.workspaceId }
+        return withWriteLock(state.hubRoot, () => {
+          const proposal = createProposal(
+            state.hubRoot,
+            {
+              type: 'knowledge',
+              title,
+              summary,
+              scope,
+              tags: Array.isArray(body?.['tags']) ? (body['tags'] as string[]).map(String) : [],
+              body: bodyText === '' ? summary : bodyText,
+              sourceRefs: refs,
+              extra: {
+                layer: 'L2',
+                layer_role: 'scenario',
+                scenario_trigger: String(body?.['trigger'] ?? ''),
+                scenario_context: String(body?.['context'] ?? ''),
+                scenario_outcome: String(body?.['outcome'] ?? ''),
+                scenario_refs: refs.join(' '),
+              },
+              origin: 'panel-scenario',
+              actor: 'panel',
+            },
+            { readSequences, writeSequences, appendLedger: (root, record) => appendLedger(ledgerPath(root), record) },
+          )
+          state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+          state.metrics = emptyMetrics(state.index)
+          return ok({ proposalId: proposal.id, layer: 'L2', nextStep: 'human approval in the inbox' })
+        })
+      }
+      case 'POST /api/core': {
+        const title = String(body?.['title'] ?? '').trim()
+        const summary = String(body?.['summary'] ?? '').trim()
+        const bodyText = String(body?.['body'] ?? '').trim()
+        const refs = Array.isArray(body?.['refs']) ? (body['refs'] as unknown[]).map(String) : []
+        if (title === '' || summary === '' || refs.length === 0) return bad(400, 'core requires title, summary and refs')
+        for (const ref of refs) {
+          try { getEntry(state.hubRoot, ref) } catch { return bad(400, `core ref does not exist: ${ref}`) }
+        }
+        const rawScope = body?.['scope'] as { level?: string; domainId?: string; workspaceId?: string } | undefined
+        const scope: KnowledgeScope = rawScope?.level === 'global'
+          ? { level: 'global' }
+          : rawScope?.level === 'domain' && typeof rawScope.domainId === 'string' && rawScope.domainId !== ''
+            ? { level: 'domain', domainId: rawScope.domainId }
+            : { level: 'project', workspaceId: state.workspace.workspaceId }
+        return withWriteLock(state.hubRoot, () => {
+          const proposal = createProposal(
+            state.hubRoot,
+            {
+              type: 'decision',
+              title,
+              summary,
+              scope,
+              tags: Array.isArray(body?.['tags']) ? (body['tags'] as string[]).map(String) : [],
+              body: bodyText === '' ? summary : bodyText,
+              sourceRefs: refs,
+              extra: {
+                layer: 'L3',
+                layer_role: 'core',
+                core_principle: String(body?.['principle'] ?? ''),
+                core_applies_to: String(body?.['appliesTo'] ?? ''),
+                derived_from: refs.join(' '),
+              },
+              origin: 'panel-core',
+              actor: 'panel',
+            },
+            { readSequences, writeSequences, appendLedger: (root, record) => appendLedger(ledgerPath(root), record) },
+          )
+          state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+          state.metrics = emptyMetrics(state.index)
+          return ok({ proposalId: proposal.id, layer: 'L3', nextStep: 'human approval in the inbox' })
+        })
+      }
       case 'POST /api/search': {
         const query = String(body?.['query'] ?? '')
         if (query === '') return bad(400, 'query is required')

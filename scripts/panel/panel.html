@@ -429,6 +429,13 @@ function MemoryPane({ navCount }) {
   const [scenarioContext, setScenarioContext] = useState('');
   const [scenarioOutcome, setScenarioOutcome] = useState('');
   const [scenarioRefs, setScenarioRefs] = useState('');
+  const [createKind, setCreateKind] = useState(null);
+  const [createTitle, setCreateTitle] = useState('');
+  const [createSummary, setCreateSummary] = useState('');
+  const [createBody, setCreateBody] = useState('');
+  const [createRefs, setCreateRefs] = useState('');
+  const [corePrinciple, setCorePrinciple] = useState('');
+  const [coreAppliesTo, setCoreAppliesTo] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -534,6 +541,9 @@ function MemoryPane({ navCount }) {
     setScenarioContext(r.data.scenario?.context ?? '');
     setScenarioOutcome(r.data.scenario?.outcome ?? '');
     setScenarioRefs((r.data.scenario?.refs ?? []).map((x) => x.id).join(' '));
+    setCorePrinciple(r.data.core?.principle ?? '');
+    setCoreAppliesTo(r.data.core?.appliesTo ?? '');
+    setCreateKind(null);
     setEditing(false);
   };
   const startEdit = () => { setSummary(detail.frontmatter.summary ?? ''); setBody(detail.body); setEditing(true); setReason(''); };
@@ -564,6 +574,38 @@ function MemoryPane({ navCount }) {
     toast('场景信息已保存 · v' + (r.data.version ?? '?'), 'ok');
     refresh();
     openEntry(detail.id);
+  };
+  const beginScenario = () => {
+    setCreateKind('scenario');
+    setCreateTitle('场景：' + (detail.frontmatter.title ?? ''));
+    setCreateSummary(detail.frontmatter.summary ?? '');
+    setCreateBody(detail.body ?? '');
+    setCreateRefs(detail.id);
+    setScenarioTrigger(detail.frontmatter.title ?? '');
+    setScenarioContext('');
+    setScenarioOutcome('');
+  };
+  const beginCore = () => {
+    setCreateKind('core');
+    setCreateTitle('核心：' + (detail.frontmatter.title ?? ''));
+    setCreateSummary(detail.frontmatter.summary ?? '');
+    setCreateBody(detail.body ?? '');
+    setCreateRefs(detail.id);
+    setCorePrinciple('');
+    setCoreAppliesTo('');
+  };
+  const submitCreate = async () => {
+    if (!createTitle.trim() || !createSummary.trim() || !createRefs.trim()) { toast('标题、摘要、关联 ID 不能为空', 'err'); return; }
+    const refs = createRefs.split(/[\s,]+/).filter(Boolean);
+    const endpoint = createKind === 'core' ? '/api/core' : '/api/scenarios';
+    const payload = createKind === 'core'
+      ? { title: createTitle, summary: createSummary, body: createBody, refs, principle: corePrinciple, appliesTo: coreAppliesTo }
+      : { title: createTitle, summary: createSummary, body: createBody, refs, trigger: scenarioTrigger, context: scenarioContext, outcome: scenarioOutcome };
+    const r = await j(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    if (!r.ok) { toast('创建失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast((createKind === 'core' ? 'L3 核心' : 'L2 场景') + ' 已提交待审核：' + (r.data?.proposalId ?? ''), 'ok');
+    setCreateKind(null);
+    refresh();
   };
   const deprecateEntry = async () => {
     if (!reason.trim()) { toast('请填写废弃原因', 'err'); return; }
@@ -796,6 +838,26 @@ function MemoryPane({ navCount }) {
                 <input type="text" value=${scenarioRefs} onChange=${(e) => setScenarioRefs(e.target.value)} placeholder="KNO-000001 PRC-000002" />
                 ${detail.scenario?.refs?.length ? html`<div className="summary">已关联：${detail.scenario.refs.map((s) => `${s.id} ${s.title}`).join(' / ')}</div>` : null}
                 <div className="row" style=${{ marginTop: 8 }}><button onClick=${saveScenario}>保存场景信息</button></div>
+              </div>` : null}
+            ${layerOf(detail) === 'L1' ? html`<div className="row" style=${{ margin: '8px 0' }}><button onClick=${beginScenario}>组织为 L2 场景</button></div>` : null}
+            ${layerOf(detail) === 'L2' ? html`<div className="row" style=${{ margin: '8px 0' }}><button onClick=${beginCore}>晋升为 L3 核心</button></div>` : null}
+            ${createKind ? html`
+              <div className="evidence" style=${{ display: 'block', margin: '10px 0' }}>
+                <div><b>${createKind === 'core' ? '新建 L3 核心（待审核）' : '新建 L2 场景（待审核）'}</b> —— 会产生 pending 提案，批准后才入库：</div>
+                <label>标题</label><input type="text" value=${createTitle} onChange=${(e) => setCreateTitle(e.target.value)} />
+                <label>摘要</label><input type="text" value=${createSummary} onChange=${(e) => setCreateSummary(e.target.value)} />
+                <label>正文</label><textarea rows="4" value=${createBody} onChange=${(e) => setCreateBody(e.target.value)}></textarea>
+                <label>关联 ID（空格或逗号分隔）</label><input type="text" value=${createRefs} onChange=${(e) => setCreateRefs(e.target.value)} />
+                ${createKind === 'scenario' ? html`
+                  <label>触发条件</label><input type="text" value=${scenarioTrigger} onChange=${(e) => setScenarioTrigger(e.target.value)} />
+                  <label>上下文</label><input type="text" value=${scenarioContext} onChange=${(e) => setScenarioContext(e.target.value)} />
+                  <label>结论</label><input type="text" value=${scenarioOutcome} onChange=${(e) => setScenarioOutcome(e.target.value)} />` : html`
+                  <label>核心原则</label><input type="text" value=${corePrinciple} onChange=${(e) => setCorePrinciple(e.target.value)} />
+                  <label>适用范围</label><input type="text" value=${coreAppliesTo} onChange=${(e) => setCoreAppliesTo(e.target.value)} />`}
+                <div className="row" style=${{ marginTop: 8 }}>
+                  <button className="primary" onClick=${submitCreate}>提交待审核</button>
+                  <button onClick=${() => setCreateKind(null)}>取消</button>
+                </div>
               </div>` : null}
             <pre>${detail.body}</pre>
             <label>废弃 / 删除原因（必填）</label>

@@ -851,6 +851,7 @@ export function createProposal(
     created: ts,
     updated: ts,
     extra: {
+      ...(input.extra ?? {}),
       source_refs: input.sourceRefs.join(' '),
       ...(input.supersedes !== undefined && input.supersedes.length > 0 ? { supersedes: input.supersedes.join(' ') } : {}),
       ...(supersedesBase !== undefined ? { supersedes_base: String(supersedesBase) } : {}),

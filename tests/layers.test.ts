@@ -40,7 +40,28 @@ describe('memory layers', () => {
     expect(memoryLayer(parsed)).toBe('L2')
     expect(memoryRole(parsed)).toBe('scenario')
   })
-  it('updates the layer through the panel API and stays local', () => {
+  it('creates L2 scenario and L3 core proposals with provenance', () => {
+    const root = mkdtempSync(join(tmpdir(), 'amh-layer-create-'))
+    initHub(root)
+    const helpers = { readSequences, writeSequences, appendLedger: (r: string, rec: any) => appendLedger(ledgerPath(r), rec) }
+    const atom = commitKnowledge(root, {
+      type: 'knowledge', title: 'create atom', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['n'], actor: 'human',
+    }, helpers as any)
+    const api = createApiState(root)
+    const scenario = handleApi(api, 'POST', '/api/scenarios', {
+      title: 'S', summary: 's', body: 'b', refs: [atom.id], trigger: 't', context: 'c', outcome: 'o',
+    })
+    expect(scenario.status).toBe(200)
+    const core = handleApi(api, 'POST', '/api/core', {
+      title: 'C', summary: 's', body: 'b', refs: [atom.id], principle: 'p', appliesTo: 'a',
+    })
+    expect(core.status).toBe(200)
+    const inbox = handleApi(api, 'GET', '/api/inbox')
+    const proposals = (inbox.body as any).proposals as any[]
+    expect(proposals.find((p) => p.title === 'S')?.layer).toBe('L2')
+    expect(proposals.find((p) => p.title === 'C')?.layer).toBe('L3')
+  })
+  it('updates the layer and scenario through the panel API', () => {
     const root = mkdtempSync(join(tmpdir(), 'amh-layer-'))
     initHub(root)
     const helpers = { readSequences, writeSequences, appendLedger: (r: string, rec: any) => appendLedger(ledgerPath(r), rec) }
