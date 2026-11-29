@@ -78,6 +78,10 @@ fast-forward 后合并 B 分支 → git 报 `CONFLICT (content)`；`git merge --
 恢复，未产生静默覆盖。当前策略是显式冲突交人工，管理员解决或退回对应分支。
 本次测试后管理员已 reset 回 `origin/master`。
 
+回滚实机：管理员对团队条目 `PRC-000002` 执行 `git revert` 并 push，Bob 在 master
+上 `sync pull` 后该文件从工作树消失（索引仍保留另一条 502 条目）；再 `revert`
+恢复并 push，Bob 再 pull 后文件回来。回滚是显式中心历史操作，不自动改写成员本地。
+
 ### 3.7 故障降级
 
 `memhub sync pull --remote <不存在的路径>` 返回 `ok:false`，本地部门/团队条目仍在，
