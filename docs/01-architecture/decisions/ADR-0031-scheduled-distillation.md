@@ -1,0 +1,119 @@
+# ADR-0031: 定时蒸馏——配置在面板、执行在宿主、审核独立成队列
+
+日期：2026-11-29　状态：accepted
+
+## 背景
+
+ADR-0011 的萃取协议是触发器无关的：`extract material` 给原料、agent 提案、人批准、
+`extract done` 推水位。它解决了"谁来跑"，但没解决四个产品问题：
+
+1. **配置没有归属**：调度时间、窗口、模型、范围、阈值散落在调度器/提示词/代码里，
+   使用者无法在界面上看清"下一次会发生什么"。
+2. **批次没有身份**：一次萃取产出的 10–30 条提案与日常随手记录的 1 条混在同一个
+   收件箱；审核上下文不同（无会话上下文 vs 刚发生的事），混审必然劣化。
+3. **水位与提交不是事务**：中途失败或重跑会重复消费同一段事件，产出孪生提案。
+4. **触发绑宿主**：DSH 有 `schedule`，Claude Code/Codex 没有统一调度器；把调度写进
+   宿主就把非 DSH 用户堵死了。
+
+## 决策
+
+### 1. 配置是数据，不是 cron 字符串
+
+`config/distill.json`（`records/distill/config.json`）保存结构化配置，面板直接映射：
+
+- `schedule`：daily / weekly / interval + 本地墙钟时间 + IANA 时区
+- `model`：`{provider, model, reasoningEffort?}`（null = 宿主默认）
+- `scope`：`destination`（project/domain）、`types`、`includeTags`、`excludeTags`
+- `window` / `batch`：单轮时间窗、事件上限、候选上限
+- `thresholds`：duplicate / merge / agingDays / minEvidenceRefs / minEvents / queuePressure
+- `missed` / `trust` / `notify`：错过补偿、自动入库（默认关）、零产出告警
+
+`normalizeDistillConfig()` 逐字段钳制，**面板不是可信输入**；阈值全部显式落盘，不藏
+magic number。DSH 适配器只做翻译：daily→`daily`、weekly→`weekly`(ISO weekdays)、
+interval→`every`，任务标题 `memhub:distill:<root hash>:<name>` 作为幂等身份。
+
+### 2. hub 不持有模型；宿主绑定模型
+
+hub 的运行时零网络、零 API key。`model` 只是"告诉调度器用哪条路由"：
+
+- 指定模型时，DSH 任务用 `new_once` 投递（宿主在创建时预留 Session id）；
+- `agent/created` 监听器按预留 id 调 `agent.model.select({provider,model,reasoningEffort})`，
+  在首步之前生效；
+- 未指定/绑定失败则回退宿主默认，run 记录 `model` 字段如实标注。
+
+跨宿主（Claude Code/Codex/cron）没有 `agent/model` API：模型由该宿主/平台决定，
+skill 只读 `config.model` 作为记录，不假装能切换。
+
+### 3. 批次身份 + 独立审核队列
+
+每次运行有 `RUN-xxxx`（`records/distill/runs/<id>.json`），提案 frontmatter 带
+`origin: distill` + `origin_id: RUN-xxxx`：
+
+- `GET /api/inbox` 暴露 `origin/origin_id/queue`；日常收件箱 = `queue != distill`，
+  「蒸馏审核」= `queue == distill`，**同一条 approve/reject 原语**，不写第二套审批；
+- 「蒸馏审核」按 run 分组、高风险类型（decision/constraint/api-catalog/process）
+  强制逐条、低风险组可批量 + 10% 抽样、队列 > `queuePressure` 时反压（先停止生成，
+  不催审）；
+- run 状态机：`planned → extracting → staged → reviewing → closed`，失败 `failed`、
+  放弃 `abandoned`。`staged` 是**执行完成**（等待审核），不是 in-flight；不能因为它
+  永远阻塞下一次调度。
+
+### 4. 水位是事务边界
+
+`finish` 才推进水位，且推进到**材料快照时间**（`window.to`），不是完成时间：
+
+- 运行期间新产生的事件不会被吞掉；
+- 失败/中断不推进，下轮安全重跑；
+- 水位落 `records/extract-state.json`（与 ADR-0011 同一份），`extract done` 仍保留给
+  模式 A；模式 B 不再需要单独调用，避免"两套水位"。
+
+### 5. 触发不绑宿主
+
+- **DSH 宿主**：`schedule` 服务对齐（启动、配置变更事件、5 分钟兜底轮询）；
+  服务缺失时如实告警，配置仍保存，外部调度器可接管。
+- **外部调度器**：`memhub distill due`（退出码 0/1）→ `start` → agent →
+  `finish`；任何 cron/CI/workflow 平台可用。
+- **工具面**：新增 `memory_distill`（MCP + DSH 工具），动作
+  `status/due/start/material/curate/finish/fail/queue/config`，让没有 shell 的会话也能
+  跑完整环路；hub root 不必包含 CLI。
+
+### 6. 与既有 extract/curate 链路贯通
+
+一次蒸馏 run 的固定顺序：
+
+```
+due → start → material → curate → (逐条 memory_propose) → finish
+```
+
+- `material` 由 `buildExtractionMaterial` 产出，受 `window.maxHours/maxEvents` 约束；
+- `curate` 复用 ADR-0017 的 `analyzeCurate`，阈值来自本配置；duplicate → supersedes，
+  merge → 合并稿，aging → 只提示不改正文；
+- `propose` 仍走唯一写路径（pending → 人批准 → knowledge/），**模型永不 commit**；
+- `finish` 同时写 run 记录与水位，`closeReviewedRuns` 在批次全部处置后把 run 置
+  `closed`，零产出连续计数成为仪表盘信号。
+
+### 7. skill 是执行手册，不是第二套实现
+
+`skills/memory-distill/`（SKILL.md + extract-l1/merge-l2 + schema + self-check）由
+DSH 宿主在运行时注册（构建时从同一份 SKILL.md 内嵌，单一事实源）。skill 只描述
+"怎么判断、怎么提交"，所有状态变更都调 `memory_distill` 工具或 `memhub` CLI。
+
+## 后果
+
+- 面板「蒸馏」一页能看到：下次触发、上次运行、队列深度、连续零产出、整理预检、
+  运行历史；保存即对齐 DSH 任务，无需重启。
+- 审核从"一个收件箱"变成"即时收件箱 + 蒸馏审核"两个上下文不同的队列；高风险逐条，
+  低风险批量 + 抽样，队列压力反压生成。
+- 失败可重跑且不重复消费事件；`staged` 不再被误判为 in-flight。
+- 模型选择是真实能力（DSH `new_once` + `agent.model.select`），但只在支持的宿主生效，
+  其余宿主如实回退，不做假开关。`new_once` 的预留会话若被删除/归档，投递会失败；
+  在面板重新保存一次配置即可重建任务（任务身份不变，session 重新预留）。
+- 未做（future）：周/月 L2 合并自动成稿、跨 hub 汇总蒸馏、按知识类型分别设阈值、
+  `autoPromote` 的遥测校准（当前默认关闭，只保留配置位）。
+
+## 备选方案
+
+- **全部塞进一个 prompt**：抽取与对账互相污染，失败无法重跑，弃。
+- **hub 自己起 Node 定时器**：跨宿主可用但要常驻进程，且绕过宿主会话/审批边界，弃。
+- **每次自动 commit**：违反"人批准才进 knowledge/"，弃。
+- **把模型写进 hub 并直连 LLM**：破坏零网络与文件原生，且各宿主 key 不归 hub 管，弃。

@@ -21,14 +21,19 @@ import { autoCommit } from './transport/autocommit.js'
 import { startServer, serverUrl } from './transport/http.js'
 import { createState, handleRpc, serveStdio, TOOLS, type TransportState } from './transport/mcp.js'
 import { gradeFor } from './transport/server.js'
-import { buildExtractionMaterial, readExtractState, writeExtractState } from './core/extract.js'
+import { buildExtractionMaterial, countLedgerEventsSince, readExtractState, writeExtractState } from './core/extract.js'
 import {
   DISTILL_PROMPT_VERSION,
+  closeReviewedRuns,
   computeDistillStatus,
   emptyRunCounts,
+  failRunRecord,
+  finishRunRecord,
   listRuns,
+  pendingDistillByRun,
   readDistillConfig,
   readRun,
+  startRunRecord,
   writeDistillConfig,
   writeRun,
   type DistillRun,
@@ -564,7 +569,21 @@ export function main(argv: string[]): number {
         const root = requireHub(args)
         const sub = args._[1]
         if (sub === 'material') {
-          const material = buildExtractionMaterial(root, args.since)
+          const config = readDistillConfig(root)
+          const scopeLine = [
+            `scope: destination=${config.scope.destination}${config.scope.domainId !== undefined ? ` (${config.scope.domainId})` : ''}`,
+            config.scope.types.length > 0 ? `types=${config.scope.types.join(',')}` : 'types=all',
+            config.scope.includeTags.length > 0 ? `includeTags=${config.scope.includeTags.join(',')}` : '',
+            config.scope.excludeTags.length > 0 ? `excludeTags=${config.scope.excludeTags.join(',')}` : '',
+            `maxCandidates=${config.batch.maxCandidates}`,
+            `minEvidenceRefs=${config.thresholds.minEvidenceRefs}`,
+            config.model !== null ? `model=${config.model.provider}/${config.model.model}` : 'model=host-default',
+          ].filter((s) => s !== '').join('; ')
+          const material = buildExtractionMaterial(root, args.since, {
+            maxHours: config.window.maxHours,
+            maxEvents: config.window.maxEvents,
+            instructionExtra: scopeLine,
+          })
           out(material, true) // always JSON — it is consumed by an agent, not a human
           return 0
         }
@@ -580,8 +599,11 @@ export function main(argv: string[]): number {
         // ADR-0017: scheduled-extraction governance — dedupe / merge / aging
         // review over the pending queue. Pure analysis; landing stays human.
         const root = requireHub(args)
+        const config = readDistillConfig(root)
         const report = analyzeCurate(root, {
-          duplicateThreshold: typeof args.limit === 'number' ? args.limit : undefined,
+          duplicateThreshold: typeof args.limit === 'number' ? args.limit : config.thresholds.duplicateSimilarity,
+          mergeThreshold: config.thresholds.mergeSimilarity,
+          agingDays: config.thresholds.agingDays,
         })
         // Persist the report so runs are comparable and auditable.
         const reportsDir = join(root, 'reports')
@@ -624,14 +646,24 @@ export function main(argv: string[]): number {
             }))
 
         if (sub === 'status' || sub === undefined) {
+          closeReviewedRuns(root)
           const queue = distillQueueItems()
-          const status = computeDistillStatus(root, { queueDepth: queue.length })
+          const watermark = readExtractState(root).lastExtractedAt
+          const status = computeDistillStatus(root, {
+            queueDepth: queue.length,
+            newEventCount: countLedgerEventsSince(root, watermark),
+          })
           out({ ...status, queue }, args.json)
           return 0
         }
         if (sub === 'due') {
+          closeReviewedRuns(root)
           const queue = distillQueueItems()
-          const status = computeDistillStatus(root, { queueDepth: queue.length })
+          const watermark = readExtractState(root).lastExtractedAt
+          const status = computeDistillStatus(root, {
+            queueDepth: queue.length,
+            newEventCount: countLedgerEventsSince(root, watermark),
+          })
           out({ due: status.due, nextAt: status.nextAt, reasons: status.reasons, zeroOutputStreak: status.zeroOutputStreak }, true)
           return status.due ? 0 : 1
         }
@@ -647,6 +679,7 @@ export function main(argv: string[]): number {
           return 0
         }
         if (sub === 'queue') {
+          closeReviewedRuns(root)
           const items = distillQueueItems()
           const grouped: Record<string, Array<Record<string, unknown>>> = {}
           for (const it of items) {
@@ -666,62 +699,38 @@ export function main(argv: string[]): number {
           }
           if (runId === '') throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub distill run <start|finish|fail|list> [--run-id <id>]')
           if (action === 'start') {
-            const existing = readRun(root, runId)
-            if (existing !== null) {
-              out({ ok: true, resumed: true, run: existing }, args.json)
-              return 0
-            }
-            const watermark = readExtractState(root).lastExtractedAt
-            const config = readDistillConfig(root)
             const meta = args.meta !== undefined ? (JSON.parse(args.meta) as Record<string, unknown>) : {}
-            const run: DistillRun = {
-              id: runId,
-              status: 'extracting',
-              trigger: args.trigger ?? 'manual',
-              startedAt: new Date().toISOString(),
-              window: { from: watermark, to: new Date().toISOString(), maxHours: config.window.maxHours, maxEvents: config.window.maxEvents },
-              ...(typeof meta['model'] === 'string' ? { model: meta['model'] } : {}),
-              promptVersion: typeof meta['promptVersion'] === 'string' ? meta['promptVersion'] : DISTILL_PROMPT_VERSION,
-              counts: emptyRunCounts(),
-              watermarkBefore: watermark,
-            }
-            out({ ok: true, run: writeRun(root, run) }, args.json)
+            const started = startRunRecord(root, {
+              runId,
+              ...(args.trigger !== undefined ? { trigger: args.trigger } : {}),
+              ...(typeof meta['model'] === 'string' ? { model: meta['model'] as string } : {}),
+              ...(typeof meta['promptVersion'] === 'string' ? { promptVersion: meta['promptVersion'] as string } : {}),
+            })
+            out({ ok: true, resumed: started.resumed, run: started.run }, args.json)
             return 0
           }
           const existing = readRun(root, runId)
           if (existing === null) throw new HubError(ErrorCode.E_NOT_FOUND, `distill run not found: ${runId}`, { runId })
           if (action === 'finish') {
-            const finishedAt = new Date().toISOString()
             const raw = args.counts !== undefined ? (JSON.parse(args.counts) as Record<string, unknown>) : {}
-            const num = (key: string): number => {
+            const counts = (key: string): number => {
               const v = Number(raw[key] ?? 0)
               return Number.isFinite(v) && v > 0 ? v : 0
             }
-            const run: DistillRun = {
-              ...existing,
-              status: 'staged',
-              finishedAt,
-              durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(existing.startedAt)),
-              counts: {
-                candidates: num('candidates'),
-                proposed: num('proposed'),
-                approved: num('approved'),
-                rejected: num('rejected'),
-                deferred: num('deferred'),
-                autoPromoted: num('autoPromoted'),
-              },
-            }
-            out({ ok: true, run: writeRun(root, run) }, args.json)
+            const run = finishRunRecord(root, runId, {
+              candidates: counts('candidates'),
+              proposed: counts('proposed'),
+              approved: counts('approved'),
+              rejected: counts('rejected'),
+              deferred: counts('deferred'),
+              autoPromoted: counts('autoPromoted'),
+            })
+            out({ ok: true, run, watermarkAfter: run.watermarkAfter }, args.json)
             return 0
           }
           if (action === 'fail') {
-            const run: DistillRun = {
-              ...existing,
-              status: 'failed',
-              finishedAt: new Date().toISOString(),
-              error: args.error ?? 'unspecified failure',
-            }
-            out({ ok: true, run: writeRun(root, run) }, args.json)
+            const run = failRunRecord(root, runId, args.error ?? 'unspecified failure')
+            out({ ok: true, run }, args.json)
             return 0
           }
           throw new HubError(ErrorCode.E_VALIDATION, `unknown distill run action: ${String(action)}`)
@@ -1475,16 +1484,17 @@ function printHelp(): void {
   memhub distill run start --run-id ID [--trigger schedule|manual|catchup]
                                       open a run record (idempotent by run id)
   memhub distill run finish --run-id ID [--proposed N] [--candidates N]
-                                      mark the run staged: proposals are waiting
-                                      for the 蒸馏审核 queue
+                                      mark the run staged AND advance the extraction
+                                      watermark to the material snapshot time
   memhub distill run fail --run-id ID [--error text]
                                       record a failed run (feeds the silent-
-                                      failure counter)
+                                      failure counter; watermark is not advanced)
   memhub distill run list [--json]    recent runs, newest first
   memhub distill queue [--json]       distill-origin proposals grouped by run
   memhub distill config [--json]      print the effective schedule config
-  memhub distill config --set <json>  patch the schedule config (structured object,
-                                      never a cron string)
+                                      (schedule / model / scope / thresholds)
+  memhub distill config --set <json>  patch the config (structured object, never a
+                                      cron string; merges over defaults)
   memhub hub <push|pull> --remote <central-serve-url> [--since iso]
                                       ADR-0012 hub-to-hub sync: push local approved entries
                                       as central proposals (central inbox = review gate);

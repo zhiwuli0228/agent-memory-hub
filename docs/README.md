@@ -102,3 +102,12 @@ docs/
 2. [03-usage/memory-hub-deployment.md](03-usage/memory-hub-deployment.md) — 参考服务端部署 + memhub publish 对接 + 端到端验证
 3. [03-usage/scheduled-extraction.md](03-usage/scheduled-extraction.md) — 定时萃取循环与团队协作闭环
 4. [examples/](../examples/) — 参考服务端 `memory-hub-server.mjs`、参考发布脚本 `push-to-hub.mjs`
+
+## 定时蒸馏（ADR-0031）入口
+
+- [01-architecture/decisions/ADR-0031-scheduled-distillation.md](01-architecture/decisions/ADR-0031-scheduled-distillation.md) — 配置在面板、执行在宿主、审核独立队列、水位事务
+- [03-usage/scheduled-extraction.md](03-usage/scheduled-extraction.md) — 模式 A（任意 workflow）/ 模式 B（定时蒸馏）接线
+- [04-development/design-distill-2026-11-29.md](04-development/design-distill-2026-11-29.md) — 设计与实现回填（模型/范围/阈值）
+- [04-development/distill-research-report-2026-11-29.md](04-development/distill-research-report-2026-11-29.md) — 调研综合报告
+- [04-development/research-distill-frameworks.md](04-development/research-distill-frameworks.md) / [research-distill-practice.md](04-development/research-distill-practice.md) — 一手调研全文（架构 / 实践）
+- `skills/memory-distill/` — 执行 skill（SKILL.md + prompts + schema + self-check）

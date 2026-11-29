@@ -14,6 +14,20 @@
 | `memory_close_task` | 收尾 | 否 | 任务级回写评估（proposed / no_new_knowledge / needs_evidence / deferred） |
 | `memory_commit` | 批准 | 写→knowledge | **人批准专用**：宿主原生审批 prompt；无审批落点时失败关闭 |
 | `memory_duplicates` | 查重 | 否 | 近重复对检测（读-only，永不写文件） |
+| `memory_preflight` | 预检 | 否 | 手动刷新 L0 候选包（模型主动查询入口） |
+| `memory_dejavu` | 去重对话 | 写索引 | 日零索引：token + preview，不存正文 |
+| `memory_distill` | 蒸馏编排 | 写 records | ADR-0031：`status/due/start/material/curate/finish/fail/queue/config`。hub 不调模型；finish 才推水位；产物进「蒸馏审核」 |
+
+## `memory_distill` 动作面（ADR-0031）
+
+| 动作 | 读写 | 语义 |
+| --- | --- | --- |
+| `status` / `due` / `queue` / `config` | 读 | 调度状态、是否该跑、批次分组、有效配置 |
+| `start` / `finish` / `fail` | 写 `records/distill/` | 批次身份与收尾；`finish` 推进提取水位，`fail` 不推进 |
+| `material` | 读 | 增量事件 + 条目索引（受 `window` 截断） |
+| `curate` | 读 | duplicate/merge/aging 分析（阈值来自配置） |
+
+所有动作都不直接写 `knowledge/`；提案仍走 `memory_propose` + 人工批准。
 
 ## 错误语义（与旧仓同义，不漂移）
 

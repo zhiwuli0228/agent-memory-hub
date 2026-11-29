@@ -58,7 +58,7 @@ describe('MCP protocol', () => {
     expect(parsed.error?.code).toBe(-32601)
   })
 
-  it('tools/list exposes the eight memory_* tools with schemas', () => {
+  it('tools/list exposes every registered memory_* tool with schemas', () => {
     const state = seededState()
     const response = handleRpc(state, JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }))
     const parsed = JSON.parse(response ?? '{}') as { result?: { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> } }

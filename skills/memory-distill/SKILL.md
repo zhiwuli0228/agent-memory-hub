@@ -30,44 +30,79 @@ description: 定时/批量把会话与事件流蒸馏成可复用的长期记忆
 6. **不重复提交**：材料里给了既有条目与待审标题，先查重再提。
 7. **水位只在提交成功后推进**：中途失败不要 `distill run finish`，宁可重跑。
 
+## 面板配置（由 `memory_distill config` 读取，不要自己猜默认值）
+
+| 字段 | 含义 | 对执行的影响 |
+| --- | --- | --- |
+| `schedule` | daily / weekly / interval + 时区 | 何时由 DSH schedule 唤醒；hub 只存配置 |
+| `model` | `{provider, model, reasoningEffort?}` | DSH 在 `new_once` 会话首步前绑定；为空则用宿主默认 |
+| `scope.destination` | `project` / `domain` | domain 时提案带 `team=<domainId>`；两者都仍需人工批准 |
+| `scope.types` / `includeTags` / `excludeTags` | 抽取范围 | 空 types = 全部；标签用于过滤材料与自检 |
+| `window.maxHours/maxEvents` | 单轮材料上限 | `material` 已按此截断，`truncated` 为 true 时不要声称覆盖全量 |
+| `batch.maxCandidates` | 单轮候选上限 | 硬上限，超过就丢弃而不是硬提 |
+| `thresholds.duplicateSimilarity/mergeSimilarity` | 查重/合并阈值 | 决定 `supersedes` 还是合并稿 |
+| `thresholds.agingDays` | 老化复审窗口 | curate 的 aging 列表 |
+| `thresholds.minEvidenceRefs` | 每条最少证据数 | 不够 → 丢弃 |
+| `thresholds.minEvents` | 安静窗口下限 | 新增事件不足时 `due=false`，不空跑 |
+| `thresholds.queuePressure` | 审核积压阈值 | 队列达到即停止生成 |
+
+**模型由宿主绑定，不是 hub 调用**：hub 不持有 API key，也不发模型请求；`model` 只是告诉 DSH schedule 在创建蒸馏会话时选哪条路由。
+
+## 运行通道（先选一条）
+
+| 通道 | 适用 | 调用 |
+| --- | --- | --- |
+| **`memory_distill` 工具**（首选） | DSH / MCP 会话；不需要 shell、不假设 `memhub` 在 PATH | `memory_distill({ action: "due" \| "start" \| "material" \| "curate" \| "finish" \| "fail" \| "status" \| "queue" \| "config" })` |
+| **`memhub` CLI** | 外部调度器（cron / CI / workflow 平台）或无工具面的宿主 | `memhub distill ...` / `memhub extract ...` / `memhub curate` |
+
+下文以工具动作为主；CLI 的等价子命令写在括号里。**不要**把 `<hub>` 当成代码仓——`memhub` 是包的 bin，不是 hub 根目录下的脚本。
+
 ## 执行流程
 
 ### 第 0 步：判断该不该跑
 
-```bash
-node <hub>/dist/cli.js distill due --root <hub>
-# 退出码 0 = 该跑；1 = 不跑（输出里有原因，照原因回复用户即可）
+```
+memory_distill({ action: "due" })
+# due=false → 把 reasons 原样转告用户并结束；不要空跑
 ```
 
-同时看一眼状态，确认没有积压或正在进行的运行：
+（CLI：`memhub distill due --root <hub>`，退出码 0 = 该跑，1 = 不跑。）
 
-```bash
-node <hub>/dist/cli.js distill status --root <hub> --json
+拒绝执行的情况：`queueDepth >= thresholds.queuePressure`（审核积压）、`inflight` 非空（已有批次在跑）、`enabled=false`、`newEventCount < thresholds.minEvents`（安静窗口）。
+
+### 第 1 步：读配置，开一个 run
+
+先读配置，模型/范围/阈值以它为准（面板保存的就是同一份）：
+
 ```
-
-拒绝执行的情况：`queueDepth >= 50`（审核积压）、`inflight` 非空（已有批次在跑）、`enabled=false`。
-
-### 第 1 步：开一个 run（批次身份）
+memory_distill({ action: "config" })
+```
 
 批次身份是「蒸馏审核」独立队列的锚点，先开再干活：
 
-```bash
-RUN_ID="RUN-$(date +%Y%m%d%H%M%S)-$$"
-node <hub>/dist/cli.js distill run start --root <hub> \
-  --run-id "$RUN_ID" --trigger schedule \
-  --meta '{"model":"<你的模型名>","promptVersion":"distill-v1"}'
+```
+memory_distill({ action: "start", trigger: "schedule" })
+# 返回 run.id（RUN-xxxx）；同一 runId 重复 start 幂等（resumed:true）
 ```
 
-同一 `run-id` 重复 start 是幂等的（返回 `resumed: true`），不会重复建批次。
+（CLI：`memhub distill run start --run-id "$RUN_ID" --trigger schedule --meta '{"model":"..."}'`。）
 
-### 第 2 步：取材料
+### 第 2 步：取材料 + 整理预检
 
-```bash
-node <hub>/dist/cli.js extract material --root <hub>
+```
+memory_distill({ action: "material" })
 ```
 
-产出 JSON：`ledgerEvents`（增量事件）、`entries`（已入库条目）、`pendingTitles`（待审标题）、`since`、`now`。
-**这一步是只读的**，同一窗口重复取应当一致。
+产出 JSON：`ledgerEvents`（增量事件，已按 `window.maxHours/maxEvents` 截断）、`entries`（已入库条目）、`pendingTitles`（待审标题）、`since`、`now`、`instruction`（含 scope/阈值/模型）。
+**这一步是只读的**，同一窗口重复取应当一致（除 `now`）。
+
+CLI 等价：`memhub extract material --root <hub>`（外部调度器用）。
+
+```
+memory_distill({ action: "curate" })
+```
+
+先看 `duplicates` / `merges` / `aging`：重复项走 `supersedes`，合并项写合并稿，老化项只提示（不要顺手改正文）。CLI 等价：`memhub curate`（会把报告落到 `reports/`）。
 
 ### 第 3 步：蒸馏（本 skill 的核心推理）
 
@@ -77,13 +112,14 @@ node <hub>/dist/cli.js extract material --root <hub>
 - 对每条候选，先查 `entries` 与 `pendingTitles` 是否已有 → 有则跳过或走 `supersedes`
 - 为每条候选收集证据：事件 id + 原文片段
 - 按类型学打标（`decision` / `constraint` / `knowledge` / `process` / `api-catalog` / `playbooks` / `assets`）
+- 遵守 `config.scope`：`types` 为空=全部类型；`includeTags` / `excludeTags` 过滤；`destination=domain` 时提案带 `team=<domainId>`，否则落当前 project
 - 对照 `checklists/self-check.md` 逐条自检，不合格的直接丢弃而不是硬提
 
-单轮候选数受 `batch.maxCandidates` 限制（默认 30）。**宁少勿滥**：审核疲劳的实证阈值是 20 条后开始盲批。
+单轮候选数受 `config.batch.maxCandidates` 限制（默认 30）。**宁少勿滥**：审核疲劳的实证阈值是 20 条后开始盲批。
 
 ### 第 4 步：提交提案
 
-**通过 MCP `memory_propose` 提交**（本仓库 CLI 没有 propose 命令），每条一次。必须带批次标识：
+**通过 MCP / DSH 的 `memory_propose` 提交**（CLI 没有 propose 命令），每条一次。必须带批次标识与证据：
 
 ```
 memory_propose({
@@ -91,9 +127,11 @@ memory_propose({
   title: "...",            // 一句话结论
   summary: "...",          // 自包含摘要（含前提）
   body: "...",             // 展开：结论 / 依据 / 适用范围 / 代价
-  sourceRefs: ["note: <原文片段 ≤200 字>"],
+  sourceRefs: ["note: <原文片段 ≤200 字>"],  // 至少 config.thresholds.minEvidenceRefs 条
   origin: "distill",       // ★ 必填
-  originId: "<RUN_ID>"     // ★ 必填
+  originId: "<RUN_ID>",    // ★ 必填
+  // destination=domain 时：
+  team: "<domainId>"
 })
 ```
 
@@ -103,18 +141,23 @@ memory_propose({
 
 ### 第 5 步：收尾
 
-**只有全部候选处理完毕后**才 finish：
+**只有全部候选处理完毕后**才 finish。`finish` 会同时把「已消费事件」水位推进到本轮材料快照时间——不要另外再调用 `extract done`：
 
-```bash
-node <hub>/dist/cli.js distill run finish --root <hub> --run-id "$RUN_ID" \
-  --counts '{"candidates":<扫描到的候选数>,"proposed":<实际提交数>,"rejected":<自检丢弃数>}'
+```
+memory_distill({
+  action: "finish",
+  runId: RUN_ID,
+  counts: { candidates: N, proposed: M, rejected: K }
+})
 ```
 
-失败则记录，不要 finish：
+失败则记录，不要 finish（失败不推进水位，下轮可安全重跑）：
 
-```bash
-node <hub>/dist/cli.js distill run fail --root <hub> --run-id "$RUN_ID" --error "<失败原因>"
 ```
+memory_distill({ action: "fail", runId: RUN_ID, error: "<失败原因>" })
+```
+
+CLI 等价：`memhub distill run start --run-id ID`、`memhub distill run finish --run-id ID --counts '{...}'`、`memhub distill run fail --run-id ID --error "..."`。
 
 ### 第 6 步：向用户汇报
 

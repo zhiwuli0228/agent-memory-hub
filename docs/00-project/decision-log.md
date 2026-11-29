@@ -19,3 +19,4 @@
 | 2026-11-15 | **ADR-0014**：闭环定案——git 中心仓=审核流水线+权威文本（MR 人审+validate 机审），腾讯风格记忆库=运行时检索（复用），memhub=本地工作站+双闸门 | [ADR-0014](../01-architecture/decisions/ADR-0014-closed-loop-review-pipeline.md) |
 | 2026-11-16 | **ADR-0015**：可定义出口——memhub publish（http/exec/none），API 团队自定义；随后用户定调"接口由项目定义"→ 规范 v1（docs/02-spec）+ 参考服务端落地 | [ADR-0015](../01-architecture/decisions/ADR-0015-definable-outbound-api.md)、[规范](../02-spec/memory-hub-api-v1.md) |
 | 2026-11-16 | **路径 A 定案**：部署参考服务端（examples/memory-hub-server.mjs）作为记忆库；对接文档发布 | [对接指南](../03-usage/memory-hub-deployment.md) |
+| 2026-11-29 | **ADR-0031**：定时蒸馏——配置在面板（schedule/model/scope/thresholds）、执行在宿主（DSH schedule + agent.model.select，外部调度器可替代）、批次 `RUN-xxxx` + 独立「蒸馏审核」队列、`finish` 才推水位 | [ADR-0031](../01-architecture/decisions/ADR-0031-scheduled-distillation.md)、[调研报告](../04-development/distill-research-report-2026-11-29.md) |

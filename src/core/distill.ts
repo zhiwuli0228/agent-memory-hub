@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWrite } from './atomic.js'
+import { readExtractState, writeExtractState } from './extract.js'
+import { listProposals } from './store.js'
 
 /**
  * Scheduled distillation: configuration + run records (ADR-0031).
@@ -42,6 +44,46 @@ export interface DistillSchedule {
   intervalHours?: number
 }
 
+/** Which model the *host* should run the distillation session with. The hub
+ * never calls a model — it only records the operator's choice so the DSH
+ * schedule adapter can bind it with `agent.model.select()` before turn 1 and
+ * so the run record says which model produced a batch. */
+export interface DistillModel {
+  provider: string
+  model: string
+  /** Provider-owned reasoning effort id (omitted = Auto). */
+  reasoningEffort?: string
+}
+
+/** What to distill and where the proposals may land. `destination` is the
+ * sanctioned ascent path: project (default) keeps extraction local; domain is
+ * the explicit promotion path (still a proposal, still human-approved). */
+export interface DistillScope {
+  /** Knowledge types to extract; empty = all supported types. */
+  types: string[]
+  includeTags: string[]
+  excludeTags: string[]
+  destination: 'project' | 'domain'
+  domainId?: string
+}
+
+/** Quality gates. They are deliberately explicit config data (never hidden
+ * magic numbers) so the panel can explain and the operator can tune them. */
+export interface DistillThresholds {
+  /** Proposal/entry similarity at or above this = duplicate → supersedes. */
+  duplicateSimilarity: number
+  /** Similarity at or above this (same type) = merge candidate. */
+  mergeSimilarity: number
+  /** Approved entries not verified for this many days become aging rows. */
+  agingDays: number
+  /** Minimum evidence refs a proposal must carry (skill enforced). */
+  minEvidenceRefs: number
+  /** Skip a scheduled run when fewer new ledger events are pending. */
+  minEvents: number
+  /** Review-queue backpressure: stop generating at this depth. */
+  queuePressure: number
+}
+
 export interface DistillConfig {
   enabled: boolean
   schedule: DistillSchedule
@@ -50,6 +92,9 @@ export interface DistillConfig {
   missed: { policy: MissedPolicy; maxCatchupDays: number; concurrency: ConcurrencyPolicy }
   trust: { autoPromote: boolean; autoPromoteTypes: string[]; dailyAutoCap: number; autoTtlDays: number }
   notify: { onFailure: boolean; zeroOutputAlertAfter: number }
+  model: DistillModel | null
+  scope: DistillScope
+  thresholds: DistillThresholds
 }
 
 export type DistillRunStatus = 'planned' | 'extracting' | 'staged' | 'reviewing' | 'closed' | 'abandoned' | 'failed'
@@ -88,6 +133,18 @@ export const RUN_STALE_MS = 6 * 3600_000
 /** Research §10.2: quality degrades once the review queue passes ~50 items. */
 export const QUEUE_PRESSURE = 50
 
+const KNOWN_TYPES = new Set([
+  'decision',
+  'constraint',
+  'knowledge',
+  'process',
+  'api-catalog',
+  'runtime-base',
+  'open-questions',
+  'playbooks',
+  'assets',
+])
+
 export function distillDir(root: string): string {
   return join(root, 'records', DISTILL_DIR)
 }
@@ -110,6 +167,16 @@ export function defaultDistillConfig(): DistillConfig {
     // autoPromote stays OFF by default: "审核以后方可入库" is the product rule.
     trust: { autoPromote: false, autoPromoteTypes: ['knowledge', 'assets'], dailyAutoCap: 5, autoTtlDays: 90 },
     notify: { onFailure: true, zeroOutputAlertAfter: 2 },
+    model: null,
+    scope: { types: [], includeTags: [], excludeTags: [], destination: 'project' },
+    thresholds: {
+      duplicateSimilarity: 0.72,
+      mergeSimilarity: 0.32,
+      agingDays: 90,
+      minEvidenceRefs: 1,
+      minEvents: 1,
+      queuePressure: QUEUE_PRESSURE,
+    },
   }
 }
 
@@ -123,6 +190,17 @@ function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback
 }
 
+function strings(value: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(value)) return fallback
+  return value.map((v) => String(v).trim()).filter((v) => v !== '')
+}
+
+function clamp(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, n))
+}
+
 /** Merge a partial config over the defaults, validating every field. */
 export function normalizeDistillConfig(input: unknown): DistillConfig {
   const base = defaultDistillConfig()
@@ -133,6 +211,9 @@ export function normalizeDistillConfig(input: unknown): DistillConfig {
   const missed = (typeof raw['missed'] === 'object' && raw['missed'] !== null ? raw['missed'] : {}) as Record<string, unknown>
   const trust = (typeof raw['trust'] === 'object' && raw['trust'] !== null ? raw['trust'] : {}) as Record<string, unknown>
   const notify = (typeof raw['notify'] === 'object' && raw['notify'] !== null ? raw['notify'] : {}) as Record<string, unknown>
+  const model = (typeof raw['model'] === 'object' && raw['model'] !== null ? raw['model'] : null) as Record<string, unknown> | null
+  const scope = (typeof raw['scope'] === 'object' && raw['scope'] !== null ? raw['scope'] : {}) as Record<string, unknown>
+  const thresholds = (typeof raw['thresholds'] === 'object' && raw['thresholds'] !== null ? raw['thresholds'] : {}) as Record<string, unknown>
 
   const modeRaw = sched['mode']
   const mode: DistillMode = modeRaw === 'daily' || modeRaw === 'weekly' || modeRaw === 'interval' ? modeRaw : base.schedule.mode
@@ -142,6 +223,27 @@ export function normalizeDistillConfig(input: unknown): DistillConfig {
   const validDay = /^(MO|TU|WE|TH|FR|SA|SU)$/
   const days = (daysRaw ?? []).filter((d) => validDay.test(d))
   const timezone = typeof sched['timezone'] === 'string' && sched['timezone'].trim() !== '' ? sched['timezone'].trim() : base.schedule.timezone
+
+  const provider = typeof model?.['provider'] === 'string' ? model['provider'].trim() : ''
+  const modelId = typeof model?.['model'] === 'string' ? model['model'].trim() : ''
+  const resolvedModel: DistillModel | null =
+    provider !== '' && modelId !== ''
+      ? {
+          provider,
+          model: modelId,
+          ...(typeof model?.['reasoningEffort'] === 'string' && (model['reasoningEffort'] as string).trim() !== ''
+            ? { reasoningEffort: (model['reasoningEffort'] as string).trim() }
+            : {}),
+        }
+      : null
+
+  const destination = scope['destination'] === 'domain' ? 'domain' : 'project'
+  const domainId = typeof scope['domainId'] === 'string' ? scope['domainId'].trim() : ''
+  const duplicateSimilarity = clamp(thresholds['duplicateSimilarity'], base.thresholds.duplicateSimilarity, 0.5, 0.99)
+  const mergeSimilarity = Math.min(
+    clamp(thresholds['mergeSimilarity'], base.thresholds.mergeSimilarity, 0.05, 0.9),
+    Math.max(0.05, duplicateSimilarity - 0.01),
+  )
 
   return {
     enabled: bool(raw['enabled'], base.enabled),
@@ -178,6 +280,22 @@ export function normalizeDistillConfig(input: unknown): DistillConfig {
       onFailure: bool(notify['onFailure'], base.notify.onFailure),
       zeroOutputAlertAfter: num(notify['zeroOutputAlertAfter'], base.notify.zeroOutputAlertAfter, 0, 100),
     },
+    model: resolvedModel,
+    scope: {
+      types: strings(scope['types'], base.scope.types).filter((type) => KNOWN_TYPES.has(type)),
+      includeTags: strings(scope['includeTags'], base.scope.includeTags),
+      excludeTags: strings(scope['excludeTags'], base.scope.excludeTags),
+      destination,
+      ...(destination === 'domain' && domainId !== '' ? { domainId } : {}),
+    },
+    thresholds: {
+      duplicateSimilarity,
+      mergeSimilarity,
+      agingDays: num(thresholds['agingDays'], base.thresholds.agingDays, 1, 3650),
+      minEvidenceRefs: num(thresholds['minEvidenceRefs'], base.thresholds.minEvidenceRefs, 0, 10),
+      minEvents: num(thresholds['minEvents'], base.thresholds.minEvents, 0, 10_000),
+      queuePressure: num(thresholds['queuePressure'], base.thresholds.queuePressure, 5, 500),
+    },
   }
 }
 
@@ -191,11 +309,31 @@ export function readDistillConfig(root: string): DistillConfig {
   }
 }
 
+/**
+ * In-process notification for host adapters: the DSH adapter turns this into
+ * a schedule reconcile, so saving the panel updates the automation task
+ * without a plugin reload. Standalone `memhub serve` simply has no listener.
+ */
+export type DistillConfigListener = (root: string, config: DistillConfig) => void
+const configListeners = new Set<DistillConfigListener>()
+
+export function onDistillConfigChanged(listener: DistillConfigListener): () => void {
+  configListeners.add(listener)
+  return () => configListeners.delete(listener)
+}
+
 export function writeDistillConfig(root: string, input: unknown): DistillConfig {
   const config = normalizeDistillConfig(input)
   const dir = distillDir(root)
   mkdirSync(dir, { recursive: true })
   atomicWrite(distillConfigPath(root), JSON.stringify(config, null, 2) + '\n')
+  for (const listener of configListeners) {
+    try {
+      listener(root, config)
+    } catch {
+      // A broken listener must never block the config write.
+    }
+  }
   return config
 }
 
@@ -358,10 +496,18 @@ export function listRuns(root: string, limit = 20): DistillRun[] {
 
 /** A run that claims to be in flight but clearly died. */
 export function isRunStale(run: DistillRun, now = Date.now()): boolean {
-  const active = run.status === 'planned' || run.status === 'extracting' || run.status === 'staged' || run.status === 'reviewing'
+  const active = run.status === 'planned' || run.status === 'extracting'
   if (!active) return false
   const started = Date.parse(run.startedAt)
   return !Number.isNaN(started) && now - started > RUN_STALE_MS
+}
+
+/** A run that finished extracting: staged/reviewing means "proposals are in
+ * the second review queue", which is a terminal *execution* state even while
+ * the review itself is still pending. Treating it as in-flight was the bug
+ * that made a weekly schedule fire on every poll forever. */
+export function isRunFinished(run: DistillRun): boolean {
+  return run.finishedAt !== undefined || run.status === 'closed' || run.status === 'failed' || run.status === 'abandoned'
 }
 
 export interface DistillStatus {
@@ -372,39 +518,45 @@ export interface DistillStatus {
   /** Why it is not due (empty when due). */
   reasons: string[]
   lastRun: DistillRun | null
-  /** Runs whose status says "in flight" right now. */
+  /** Runs whose status says "extracting" right now. */
   inflight: DistillRun | null
-  /** Consecutive completed runs that produced zero proposals (silent-failure signal). */
+  /** Consecutive finished runs that produced zero proposals (silent-failure signal). */
   zeroOutputStreak: number
   /** Pending distill proposals waiting for the second review queue. */
   queueDepth: number
+  /** Ledger events waiting in the window; null when the caller did not supply it. */
+  newEventCount: number | null
 }
 
 /**
  * Decide whether a scheduled run should fire now. Pure read.
  *
  * Order matters: disabled → in-flight (concurrency forbid) → queue pressure →
- * schedule. Every refusal carries a human-readable reason so the panel can
- * explain itself instead of silently doing nothing.
+ * too little material → schedule. Every refusal carries a human-readable
+ * reason so the panel can explain itself instead of silently doing nothing.
  */
 export function computeDistillStatus(
   root: string,
-  options: { now?: Date; queueDepth?: number; pendingTitles?: string[] } = {},
+  options: { now?: Date; queueDepth?: number; newEventCount?: number } = {},
 ): DistillStatus {
   const now = options.now ?? new Date()
   const config = readDistillConfig(root)
   const runs = listRuns(root, 50)
-  const lastCompleted = runs.find((r) => r.status === 'closed' || r.status === 'failed' || r.status === 'abandoned') ?? null
-  const inflightRun = runs.find((r) => isRunStale(r, now.getTime()) === false && ['planned', 'extracting', 'staged', 'reviewing'].includes(r.status)) ?? null
+  // Panel dry-runs are plumbing checks, not extraction batches: they must not
+  // advance the schedule, reset the zero-output streak, or count as in-flight.
+  const scheduledRuns = runs.filter((r) => r.trigger !== 'trial')
+  // Newest finished run by execution time. A staged run already extracted;
+  // review is a separate surface and must not keep the schedule blocked.
+  const lastCompleted = scheduledRuns.find((r) => isRunFinished(r)) ?? null
+  const inflightRun = scheduledRuns.find((r) => isRunStale(r, now.getTime()) === false && ['planned', 'extracting'].includes(r.status)) ?? null
   const queueDepth = options.queueDepth ?? 0
+  const newEventCount = options.newEventCount ?? null
 
   let zeroOutputStreak = 0
-  for (const r of runs) {
-    if (r.status !== 'closed') {
-      if (r.status === 'failed' || r.status === 'abandoned') continue
-      continue
-    }
-    if (r.counts.proposed === 0) zeroOutputStreak += 1
+  for (const r of scheduledRuns) {
+    if (!isRunFinished(r)) continue
+    if (r.status === 'failed' || r.status === 'abandoned') continue
+    if ((r.counts.proposed ?? 0) === 0) zeroOutputStreak += 1
     else break
   }
 
@@ -417,9 +569,19 @@ export function computeDistillStatus(
     reasons.push('调度未启用')
   } else if (config.missed.concurrency === 'forbid' && inflightRun !== null) {
     reasons.push(`已有运行在进行中（${inflightRun.id}）`)
-  } else if (queueDepth >= QUEUE_PRESSURE) {
+  } else if (queueDepth >= config.thresholds.queuePressure) {
     // Backpressure: reduce generation instead of nagging the reviewer.
-    reasons.push(`蒸馏审核队列积压 ${queueDepth} 条（阈值 ${QUEUE_PRESSURE}），先清理再生成`)
+    reasons.push(`蒸馏审核队列积压 ${queueDepth} 条（阈值 ${config.thresholds.queuePressure}），先清理再生成`)
+  } else if (newEventCount !== null && newEventCount < config.thresholds.minEvents) {
+    reasons.push(`新增事件 ${newEventCount} 条，低于阈值 ${config.thresholds.minEvents}（安静窗口不空跑）`)
+  } else if (config.schedule.mode === 'interval') {
+    // Interval mode has no wall-clock occurrence to compare against; the
+    // anchor is the last completed run. `previousTriggerAt` intentionally
+    // returns null here, so this branch must decide due itself.
+    const intervalMs = Math.max(1, config.schedule.intervalHours ?? 24) * 3_600_000
+    const last = lastCompleted === null ? Number.NaN : Date.parse(lastCompleted.startedAt)
+    due = Number.isNaN(last) || now.getTime() - last >= intervalMs
+    if (!due) reasons.push(`间隔未到（下次 ${nextAt ?? '—'}）`)
   } else if (lastDueAt === null) {
     // Interval mode with no anchor, or a schedule that never lands.
     due = true
@@ -440,5 +602,120 @@ export function computeDistillStatus(
     }
   }
 
-  return { config, nextAt, due, reasons, lastRun: lastCompleted, inflight: inflightRun, zeroOutputStreak, queueDepth }
+  return { config, nextAt, due, reasons, lastRun: lastCompleted, inflight: inflightRun, zeroOutputStreak, queueDepth, newEventCount }
+}
+
+// ── run lifecycle helpers (shared by CLI, panel API and MCP tool) ─────────
+
+export interface StartRunOptions {
+  runId?: string
+  trigger?: string
+  model?: string
+  promptVersion?: string
+  to?: string
+}
+
+/** Open a run. Idempotent on the run id: a retried start resumes the record. */
+export function startRunRecord(root: string, options: StartRunOptions = {}): { run: DistillRun; resumed: boolean } {
+  const runId = options.runId !== undefined && options.runId.trim() !== '' ? options.runId.trim() : newRunId()
+  const existing = readRun(root, runId)
+  if (existing !== null) return { run: existing, resumed: true }
+  const watermark = readExtractState(root).lastExtractedAt
+  const config = readDistillConfig(root)
+  const run: DistillRun = {
+    id: runId,
+    status: 'extracting',
+    trigger: options.trigger ?? 'manual',
+    startedAt: new Date().toISOString(),
+    window: {
+      from: watermark,
+      to: options.to ?? new Date().toISOString(),
+      maxHours: config.window.maxHours,
+      maxEvents: config.window.maxEvents,
+    },
+    ...(options.model !== undefined && options.model !== ''
+      ? { model: options.model }
+      : config.model !== null
+        ? { model: `${config.model.provider}/${config.model.model}` }
+        : {}),
+    promptVersion: options.promptVersion ?? DISTILL_PROMPT_VERSION,
+    counts: emptyRunCounts(),
+    watermarkBefore: watermark,
+  }
+  return { run: writeRun(root, run), resumed: false }
+}
+
+/**
+ * Close an extraction run: proposals are staged for the second review queue
+ * AND the extraction watermark advances to the material snapshot time. This
+ * is the transaction boundary the old flow missed — without it every run
+ * re-read the whole ledger and ping-ponged the same events into duplicates.
+ */
+export function finishRunRecord(root: string, runId: string, counts: Partial<DistillRunCounts> = {}): DistillRun {
+  const existing = readRun(root, runId)
+  if (existing === null) throw new Error(`distill run not found: ${runId}`)
+  const finishedAt = new Date().toISOString()
+  const merged: DistillRunCounts = { ...emptyRunCounts(), ...existing.counts, ...counts }
+  const run: DistillRun = {
+    ...existing,
+    status: 'staged',
+    finishedAt,
+    durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(existing.startedAt)),
+    counts: merged,
+    watermarkAfter: existing.window.to,
+  }
+  writeRun(root, run)
+  // Only advance after the run record is durable. `window.to` (material
+  // snapshot), not `finishedAt`, so events during the run are not lost.
+  const previous = readExtractState(root).lastExtractedAt
+  if (existing.window.to === '' || existing.window.to > previous) writeExtractState(root, existing.window.to)
+  return run
+}
+
+export function failRunRecord(root: string, runId: string, error: string): DistillRun {
+  const existing = readRun(root, runId)
+  if (existing === null) throw new Error(`distill run not found: ${runId}`)
+  const run: DistillRun = {
+    ...existing,
+    status: 'failed',
+    finishedAt: existing.finishedAt ?? new Date().toISOString(),
+    error: error === '' ? 'unspecified failure' : error,
+  }
+  writeRun(root, run)
+  return run
+}
+
+/** Pending distill proposal count per `origin_id` run id. */
+export function pendingDistillByRun(root: string): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const proposal of listProposals(root)) {
+    if (proposal.frontmatter.extra['origin'] !== 'distill') continue
+    const runId = proposal.frontmatter.extra['origin_id']
+    if (typeof runId !== 'string' || runId === '') continue
+    counts.set(runId, (counts.get(runId) ?? 0) + 1)
+  }
+  return counts
+}
+
+/**
+ * Turn staged runs into `closed` once their batch has been completely
+ * reviewed. Called by read paths that already tolerate local state writes
+ * (panel GET, CLI status, tool status) so the panel never shows a finished
+ * batch as "待审核" forever after the reviewer processed it.
+ */
+export function closeReviewedRuns(root: string): number {
+  const pending = pendingDistillByRun(root)
+  let closed = 0
+  for (const run of listRuns(root, 200)) {
+    if (run.status !== 'staged' && run.status !== 'reviewing') continue
+    if ((pending.get(run.id) ?? 0) > 0) continue
+    try {
+      writeRun(root, { ...run, status: 'closed' })
+      closed += 1
+    } catch {
+      // A read-only hub must still serve the read path; the status simply
+      // stays `staged` until a writer can reconcile it.
+    }
+  }
+  return closed
 }

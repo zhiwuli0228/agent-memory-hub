@@ -36,6 +36,7 @@ import { requireApproval, type ApprovalChannel } from '../core/approval.js'
 import { preflight } from '../core/inject.js'
 import { appendJournal, readJournal } from '../core/journal.js'
 import { detectDejaVu, indexTranscript, readTranscriptIndex } from '../core/transcript.js'
+import { runDistillAction } from './distill-tool.js'
 import type { KnowledgeScope, KnowledgeType } from '../core/types.js'
 
 /**
@@ -414,6 +415,30 @@ export const TOOLS: Record<string, ToolDef> = {
         dejaVu: detectDejaVu(state.hubRoot, query, typeof args['threshold'] === 'number' ? args['threshold'] : undefined),
       }
     },
+  },
+  memory_distill: {
+    description:
+      'Scheduled distillation (ADR-0031) without a shell. Actions: status (config + next trigger + due + last run + queue depth), due (is a run owed now?), start (open a RUN-xxxx batch), material (ledger events + entry index since the watermark), curate (duplicate/merge/aging analysis with configured thresholds), finish (staged + advances the extraction watermark), fail, queue (distill proposals grouped by run), config (read-only). The hub never calls a model: the host agent distills, every proposal still needs human approval.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'due', 'start', 'material', 'curate', 'finish', 'fail', 'queue', 'config'],
+        },
+        runId: { type: 'string', description: 'Batch identity for start/finish/fail (RUN-xxxx).' },
+        trigger: { type: 'string', description: 'schedule | manual | catchup (start only).' },
+        model: { type: 'string', description: 'Model label recorded on the run (start only).' },
+        since: { type: 'string', description: 'Override the material window start (ISO; material only).' },
+        counts: {
+          type: 'object',
+          description: 'finish counts: candidates/proposed/approved/rejected/deferred/autoPromoted.',
+        },
+        error: { type: 'string', description: 'Failure reason (fail only).' },
+      },
+      required: ['action'],
+    },
+    handler: (state, args) => runDistillAction(state.hubRoot, args),
   },
 }
 

@@ -7,17 +7,24 @@ import { acquireLock, assertFencing, lockInfo, releaseLock } from '../core/lock.
 import { commitKnowledge, commitProposal, createProposal, deprecateEntry, getEntry, hardDeleteEntry, listEntries, listProposals, restoreEntry } from '../core/store.js'
 import {
   DISTILL_PROMPT_VERSION,
+  closeReviewedRuns,
   computeDistillStatus,
   emptyRunCounts,
+  failRunRecord,
+  finishRunRecord,
   listRuns,
+  pendingDistillByRun,
   readDistillConfig,
   readRun,
+  startRunRecord,
   writeDistillConfig,
   writeRun,
+  type DistillConfig,
   type DistillRun,
   type DistillRunCounts,
 } from '../core/distill.js'
-import { readExtractState } from '../core/extract.js'
+import { countLedgerEventsSince, readExtractState } from '../core/extract.js'
+import { analyzeCurate } from '../core/curate.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 
 /**
@@ -66,17 +73,39 @@ export function gradeFor(type: KnowledgeType): ApprovalGrade {
   return INDIVIDUAL_TYPES.includes(type) ? 'individual' : 'batch'
 }
 
+/** One routable model the panel can pick for the distillation session. */
+export interface DistillModelOption {
+  provider: string
+  providerName: string
+  model: string
+  modelName: string
+  reasoningEfforts: Array<{ id: string; name: string }>
+}
+
+/**
+ * Host-supplied capabilities for the distill tab. The standalone server has
+ * none (the operator uses the external scheduler); the DSH adapter fills this
+ * from `sessionController.modelCatalog()` / `agentPresets.list()` so the panel
+ * can offer real choices instead of free-text guesses.
+ */
+export interface DistillCapabilities {
+  models: DistillModelOption[]
+  presets: string[]
+  scheduleDriver: 'dsh' | 'external'
+}
+
 export interface ApiState {
   hubRoot: string
   workspace: ResolvedWorkspace
   index: SearchIndex
   metrics: SearchMetrics
+  capabilities?: DistillCapabilities
 }
 
-export function createApiState(hubRoot: string, workspaceArg?: string): ApiState {
+export function createApiState(hubRoot: string, workspaceArg?: string, capabilities?: DistillCapabilities): ApiState {
   const workspace = resolveWorkspace(process.cwd(), workspaceArg)
   const index = buildIndex(hubRoot, () => new Date().toISOString())
-  return { hubRoot, workspace, index, metrics: emptyMetrics(index) }
+  return { hubRoot, workspace, index, metrics: emptyMetrics(index), ...(capabilities !== undefined ? { capabilities } : {}) }
 }
 
 export interface ApiResponse {
@@ -143,9 +172,44 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       case 'GET /api/distill': {
         // ADR-0031: one call backs the whole 蒸馏 tab — schedule config, next
         // trigger, last run, run history and the two silent-failure signals.
+        closeReviewedRuns(state.hubRoot)
         const pendingDistill = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill')
-        const status = computeDistillStatus(state.hubRoot, { queueDepth: pendingDistill.length })
-        return ok({ ...status, runs: listRuns(state.hubRoot, 20), promptVersion: DISTILL_PROMPT_VERSION })
+        const watermark = readExtractState(state.hubRoot).lastExtractedAt
+        const status = computeDistillStatus(state.hubRoot, {
+          queueDepth: pendingDistill.length,
+          newEventCount: countLedgerEventsSince(state.hubRoot, watermark),
+        })
+        return ok({
+          ...status,
+          runs: listRuns(state.hubRoot, 20),
+          promptVersion: DISTILL_PROMPT_VERSION,
+          capabilities: state.capabilities ?? null,
+        })
+      }
+      case 'GET /api/distill/curate': {
+        // Lazy: the dedupe/merge pass is O(pending × entries) and must not run
+        // on every panel poll. The panel calls this on demand ("整理预检").
+        const config = readDistillConfig(state.hubRoot)
+        const report = analyzeCurate(state.hubRoot, {
+          duplicateThreshold: config.thresholds.duplicateSimilarity,
+          mergeThreshold: config.thresholds.mergeSimilarity,
+          agingDays: config.thresholds.agingDays,
+        })
+        return ok({
+          generatedAt: report.generatedAt,
+          thresholds: config.thresholds,
+          proposalsAnalyzed: report.proposalsAnalyzed,
+          entriesAnalyzed: report.entriesAnalyzed,
+          duplicates: report.duplicates.slice(0, 50),
+          merges: report.merges.slice(0, 50),
+          aging: report.aging.slice(0, 50),
+          counts: {
+            duplicates: report.duplicates.length,
+            merges: report.merges.length,
+            aging: report.aging.length,
+            fresh: report.fresh.length,
+          },
+        })
       }
       case 'POST /api/distill/config': {
         // Save the schedule from the panel. Config data, never a cron string.
@@ -164,68 +228,42 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         return withWriteLock(state.hubRoot, () => {
           const action = String(body?.['action'] ?? '')
           const runId = String(body?.['runId'] ?? '')
-          if (runId === '') throw new HubError(ErrorCode.E_VALIDATION, 'runId is required', { action })
-          const existing = readRun(state.hubRoot, runId)
           if (action === 'start') {
-            if (existing !== null) {
-              // Idempotent resume: same run id means the caller re-ran by mistake.
-              return ok({ ok: true, resumed: true, run: existing })
-            }
-            const watermark = readExtractState(state.hubRoot).lastExtractedAt
-            const config = readDistillConfig(state.hubRoot)
-            const run: DistillRun = {
-              id: runId,
-              status: 'extracting',
-              trigger: String(body?.['trigger'] ?? 'manual'),
-              startedAt: new Date().toISOString(),
-              window: {
-                from: watermark,
-                to: String(body?.['to'] ?? new Date().toISOString()),
-                maxHours: config.window.maxHours,
-                maxEvents: config.window.maxEvents,
-              },
-              ...(typeof body?.['model'] === 'string' ? { model: body['model'] as string } : {}),
-              promptVersion: typeof body?.['promptVersion'] === 'string' ? (body['promptVersion'] as string) : DISTILL_PROMPT_VERSION,
-              counts: emptyRunCounts(),
-              watermarkBefore: watermark,
-            }
-            return ok({ ok: true, run: writeRun(state.hubRoot, run) })
+            if (runId === '') throw new HubError(ErrorCode.E_VALIDATION, 'runId is required', { action })
+            const started = startRunRecord(state.hubRoot, {
+              runId,
+              ...(typeof body?.['trigger'] === 'string' ? { trigger: body['trigger'] } : {}),
+              ...(typeof body?.['model'] === 'string' ? { model: body['model'] } : {}),
+              ...(typeof body?.['promptVersion'] === 'string' ? { promptVersion: body['promptVersion'] } : {}),
+              ...(typeof body?.['to'] === 'string' ? { to: body['to'] } : {}),
+            })
+            return ok({ ok: true, resumed: started.resumed, run: started.run })
           }
-          if (existing === null) throw new HubError(ErrorCode.E_NOT_FOUND, `distill run not found: ${runId}`, { runId })
+          if (runId === '') throw new HubError(ErrorCode.E_VALIDATION, 'runId is required', { action })
           if (action === 'finish') {
-            const finishedAt = new Date().toISOString()
             const countsRaw = (typeof body?.['counts'] === 'object' && body['counts'] !== null ? body['counts'] : {}) as Record<string, unknown>
-            const counts: DistillRunCounts = {
+            const run = finishRunRecord(state.hubRoot, runId, {
               candidates: Number(countsRaw['candidates'] ?? 0) || 0,
               proposed: Number(countsRaw['proposed'] ?? 0) || 0,
               approved: Number(countsRaw['approved'] ?? 0) || 0,
               rejected: Number(countsRaw['rejected'] ?? 0) || 0,
               deferred: Number(countsRaw['deferred'] ?? 0) || 0,
               autoPromoted: Number(countsRaw['autoPromoted'] ?? 0) || 0,
-            }
-            const next: DistillRun = {
-              ...existing,
-              status: 'staged',
-              finishedAt,
-              durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(existing.startedAt)),
-              counts,
-            }
-            return ok({ ok: true, run: writeRun(state.hubRoot, next) })
+            })
+            return ok({ ok: true, run, watermarkAfter: run.watermarkAfter })
           }
           if (action === 'fail') {
-            const next: DistillRun = {
-              ...existing,
-              status: 'failed',
-              finishedAt: new Date().toISOString(),
-              error: typeof body?.['error'] === 'string' ? (body['error'] as string) : 'unspecified failure',
-            }
-            return ok({ ok: true, run: writeRun(state.hubRoot, next) })
+            const run = failRunRecord(state.hubRoot, runId, typeof body?.['error'] === 'string' ? body['error'] : 'unspecified failure')
+            return ok({ ok: true, run })
           }
+          const existing = readRun(state.hubRoot, runId)
+          if (existing === null) throw new HubError(ErrorCode.E_NOT_FOUND, `distill run not found: ${runId}`, { runId })
           throw new HubError(ErrorCode.E_VALIDATION, `unknown distill run action: ${action}`, { action })
         })
       }
       case 'GET /api/distill/queue': {
         // The second review queue: only distill-origin proposals, grouped by run.
+        closeReviewedRuns(state.hubRoot)
         const all = listProposals(state.hubRoot).filter((p) => p.frontmatter.extra['origin'] === 'distill')
         const grouped: Record<string, Array<Record<string, unknown>>> = {}
         for (const p of all) {
@@ -567,6 +605,8 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
     // Refresh the index so the panel search sees new entries.
     state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
     state.metrics = emptyMetrics(state.index)
+    // A distillation batch is closed once none of its proposals are pending.
+    closeReviewedRuns(state.hubRoot)
     const failed = results.some((r) => r.error !== undefined)
     return { status: failed ? 207 : 200, body: { results } }
   })
@@ -596,6 +636,7 @@ function reject(state: ApiState, id: string, body?: Record<string, unknown>): Ap
     at: new Date().toISOString(),
   })
   unlinkSync(proposal.path)
+  closeReviewedRuns(state.hubRoot)
   return ok({ rejected: id })
 }
 

@@ -46,6 +46,23 @@ export interface HostContext {
       text(context: { agent?: { session?: { header?: { cwd?: string } } } }): string
     }): () => void
   }
+  /** Optional service lookup (schedule, sessionController, ...). */
+  get?(name: string): unknown
+  /** Cordis event subscription; used for `agent/created` model binding. */
+  on?(name: string, listener: (...args: unknown[]) => unknown): () => void
+  /** Cordis optional-injection: run `callback` once the dependency is ready. */
+  inject?(deps: string[], callback: (ctx: HostContext) => void): void
+  /** Runtime skill registry (skills service). */
+  skills?: {
+    register(skill: {
+      name: string
+      description: string
+      whenToUse?: string
+      content: string
+      source?: string
+      invocation?: { modelInvocable: boolean; userInvocable: boolean }
+    }): () => void
+  }
   logger?: {
     info(message: string): void
     warn(message: string): void
@@ -68,6 +85,23 @@ export interface AdapterConfig {
    * share the port — configure a distinct value per profile.
    */
   panelPort?: number
+  /**
+   * Mirror the hub's `config/distill.json` into a DSH schedule task. Default
+   * true; set false to keep the host passive and drive `memhub distill due`
+   * from an external scheduler (cron / CI / a workflow platform).
+   */
+  distillSchedule?: boolean
+}
+
+/** Minimal Agent shape for model binding on scheduled distill sessions. */
+export interface AgentModelHandle {
+  select(selection: { provider: string; model: string; reasoningEffort?: string }): void
+}
+
+export interface AgentLike {
+  readonly id: string
+  readonly model?: AgentModelHandle
+  readonly session?: { header?: { cwd?: string } }
 }
 
 export function resolveHubRoot(config?: AdapterConfig): string {

@@ -11,6 +11,7 @@
 - **File-native** — Markdown + YAML frontmatter + JSONL ledger. Open it, diff it, grep it, back it up with git.
 - **Cross-host by design** — one MCP server + one CLI (`memhub`) + one optional local dashboard, all backed by the same files. Register once, every agent shares the same memory.
 - **Scoped** — project → domain → global knowledge hierarchy with ancestor-chain search. Each agent sees exactly the layers it should.
+- **Scheduled distillation** — a configurable schedule (quiet-window, model, scope, thresholds) turns recent events into a review batch; a separate 蒸馏审核 queue keeps batch review apart from everyday proposals. See [ADR-0031](docs/01-architecture/decisions/ADR-0031-scheduled-distillation.md).
 
 ## Install
 
@@ -20,7 +21,7 @@
 install_bundle dsh-agent-memory-hub
 ```
 
-Tool surface: 8 `memory_*` tools (search / get / status / propose / preflight / cite / journal / close-task). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
+Tool surface: 9 `memory_*` tools (search / get / status / propose / preflight / cite / close-task / dejavu / distill). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
 
 **CLI / MCP server** (Claude Code, OpenCode, Codex, gemini-cli, any MCP host):
 
@@ -28,6 +29,7 @@ Tool surface: 8 `memory_*` tools (search / get / status / propose / preflight / 
 npm i -g agent-memory-hub
 memhub mcp --root <hub>       # register in any MCP client
 memhub extract material       # scheduled-extraction material for any workflow platform
+memhub distill due            # exit 0 when a scheduled distillation run is owed
 memhub publish                # publish approved entries to your team's memory-hub API (ADR-0015)
 ```
 

@@ -1,7 +1,8 @@
 import { execSync } from 'node:child_process'
 import * as hub from 'agent-memory-hub'
-import { resolveHubRoot, type AdapterConfig, type HostContext, type ToolDefinition } from './host-types.js'
+import { resolveHubRoot, type AdapterConfig, type AgentLike, type HostContext, type ToolDefinition } from './host-types.js'
 import { createTools, createHubContext } from './tools.js'
+import { reconcileDistillSchedule, type ScheduleService, type ScheduleTask } from './distill-schedule.js'
 
 /**
  * DSH thin adapter for agent-memory-hub (ADR-0001: no host glue in core —
@@ -65,12 +66,189 @@ function listenWithRetry(ctx: HostContext, state: ReturnType<typeof hub.createAp
   }, `${name}-panel`)
 }
 
-function startPanelServer(ctx: HostContext, root: string, config?: AdapterConfig): void {
+function startPanelServer(ctx: HostContext, root: string, config?: AdapterConfig): ReturnType<typeof hub.createApiState> | null {
   try {
     const state = hub.createApiState(root)
+    state.capabilities = { models: [], presets: [], scheduleDriver: 'dsh' }
     listenWithRetry(ctx, state, resolvePanelPort(config))
+    return state
   } catch (error) {
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server failed to start: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
+
+// ── scheduled distillation: hub config ↔ DSH schedule task ───────────────
+
+function scheduleService(ctx: HostContext): ScheduleService | null {
+  try {
+    const service = ctx.get?.('schedule') as Partial<ScheduleService> | undefined
+    if (service === undefined || service === null) return null
+    if (typeof service.list !== 'function' || typeof service.create !== 'function' || typeof service.edit !== 'function') {
+      return null
+    }
+    return service as ScheduleService
+  } catch {
+    return null
+  }
+}
+
+/** Register the distilled skill text bundled at build time (skills/ source). */
+function stripFrontmatter(raw: string): string {
+  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(raw)
+  return match === null ? raw : raw.slice(match[0].length)
+}
+
+function registerDistillSkill(ctx: HostContext): void {
+  const skills = (ctx.get?.('skills') ?? ctx.skills) as HostContext['skills'] | undefined
+  if (skills === undefined || typeof skills.register !== 'function') {
+    ctx.logger?.warn('agent-memory-hub-dsh: skills service unavailable; memory-distill skill not registered')
+    return
+  }
+  try {
+    const dispose = skills.register({
+      name: 'memory-distill',
+      description:
+        '定时/批量把会话与事件流蒸馏成可复用的长期记忆提案（进「蒸馏审核」独立队列，人工批准后入库）。当需要执行一轮记忆萃取、补跑错过的蒸馏、或调试萃取质量时使用。不用于单条即时记录的随手提交（那用 memory_propose / memhub inbox）。',
+      whenToUse: '定时调度到期（memory_distill due）、用户要求整理最近的会话、或排查萃取质量时。',
+      content: stripFrontmatter(__DISTILL_SKILL__),
+      source: 'plugin',
+      invocation: { modelInvocable: true, userInvocable: true },
+    })
+    ctx.effect?.(() => dispose, `${name}-distill-skill`)
+    ctx.logger?.info('agent-memory-hub-dsh: memory-distill skill registered')
+  } catch (error) {
+    ctx.logger?.warn(`agent-memory-hub-dsh: cannot register memory-distill skill: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Keep exactly one DSH schedule task in sync with the hub's distill config.
+ * The reserved session ids come back with the task; `agent/created` binds the
+ * configured model before the first step (only possible for `new_once`).
+ */
+function startDistillSchedule(ctx: HostContext, root: string, config?: AdapterConfig): void {
+  if (config?.distillSchedule === false) {
+    ctx.logger?.info('agent-memory-hub-dsh: distillSchedule=false — external scheduler owns distillation')
+    return
+  }
+  let reserved = new Map<string, { provider: string; model: string; reasoningEffort?: string }>()
+  let lastReport = ''
+
+  const reconcile = async (explicitRoot?: string): Promise<void> => {
+    if (explicitRoot !== undefined && explicitRoot !== root) return
+    const service = scheduleService(ctx)
+    if (service === null) {
+      ctx.logger?.warn('agent-memory-hub-dsh: schedule service unavailable; distill config saved but no DSH task registered (use an external scheduler)')
+      return
+    }
+    try {
+      const cfg = hub.readDistillConfig(root)
+      const result = await reconcileDistillSchedule(service, root, cfg)
+      reserved = result.reserved
+      const report = result.report
+      const line = `${report.action} ${report.taskId ?? ''} ${report.timing ?? ''} ${report.model ?? ''} ${report.error ?? ''}`.trim()
+      if (line !== lastReport) {
+        lastReport = line
+        if (report.action === 'error') ctx.logger?.warn(`agent-memory-hub-dsh: distill schedule ${line}`)
+        else ctx.logger?.info(`agent-memory-hub-dsh: distill schedule ${line}`)
+      }
+    } catch (error) {
+      ctx.logger?.warn(`agent-memory-hub-dsh: distill schedule reconcile failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  // Schedule may mount after this plugin; reconcile once it is ready.
+  try {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['schedule'], () => { void reconcile() })
+    } else {
+      void reconcile()
+    }
+  } catch (error) {
+    ctx.logger?.warn(`agent-memory-hub-dsh: schedule injection failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // Panel save and CLI edits are local config writes; the core notification
+  // updates the task immediately instead of waiting for the polling tick.
+  const offConfig = hub.onDistillConfigChanged((changedRoot) => {
+    if (changedRoot === root) void reconcile()
+  })
+  // CLI `distill config --set` runs in another process, so poll the file as a
+  // safety net. Five minutes is far cheaper than a stale automation task.
+  const timer = setInterval(() => { void reconcile() }, 300_000)
+  timer.unref?.()
+
+  const offAgent = typeof ctx.on === 'function'
+    ? ctx.on('agent/created', (payload: unknown) => {
+        const agent = (payload as { agent?: AgentLike } | undefined)?.agent
+        if (agent === undefined) return
+        const selection = reserved.get(agent.id)
+        if (selection === undefined) return
+        try {
+          agent.model?.select(selection)
+          ctx.logger?.info(`agent-memory-hub-dsh: bound distill model ${selection.provider}/${selection.model} to ${agent.id}`)
+        } catch (error) {
+          ctx.logger?.warn(`agent-memory-hub-dsh: model select failed for ${agent.id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      })
+    : () => {}
+
+  ctx.effect?.(() => () => {
+    offConfig()
+    offAgent()
+    clearInterval(timer)
+  }, `${name}-distill-schedule`)
+}
+
+// ── panel model catalog (optional Host services) ─────────────────────────
+
+interface ModelCatalogLike {
+  groups?: Array<{
+    id?: string
+    name?: string
+    models?: Array<{
+      id?: string
+      name?: string
+      reasoning?: { efforts?: Array<{ id?: string; name?: string }> }
+    }>
+  }>
+}
+
+async function loadPanelCapabilities(
+  ctx: HostContext,
+  state: NonNullable<ReturnType<typeof startPanelServer>>,
+): Promise<void> {
+  try {
+    const controller = ctx.get?.('sessionController') as { modelCatalog?: () => Promise<ModelCatalogLike> } | undefined
+    const catalog = controller?.modelCatalog === undefined ? undefined : await controller.modelCatalog()
+    const models = []
+    for (const group of catalog?.groups ?? []) {
+      for (const model of group.models ?? []) {
+        if (group.id === undefined || model.id === undefined) continue
+        models.push({
+          provider: group.id,
+          providerName: group.name ?? group.id,
+          model: model.id,
+          modelName: model.name ?? model.id,
+          reasoningEfforts: (model.reasoning?.efforts ?? []).flatMap((effort) =>
+            effort.id === undefined ? [] : [{ id: effort.id, name: effort.name ?? effort.id }],
+          ),
+        })
+      }
+    }
+    let presets: string[] = []
+    try {
+      const registry = ctx.get?.('agentPresets') as { list?: () => Promise<Array<{ id?: string; name?: string }>> } | undefined
+      if (registry?.list !== undefined) {
+        presets = (await registry.list()).flatMap((preset) => (preset.id === undefined ? [] : [preset.id]))
+      }
+    } catch {
+      // presets are optional
+    }
+    state.capabilities = { models, presets, scheduleDriver: 'dsh' }
+  } catch (error) {
+    ctx.logger?.warn(`agent-memory-hub-dsh: model catalog unavailable: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
@@ -82,7 +260,20 @@ export function apply(ctx: HostContext, config?: AdapterConfig): void {
     )
     return
   }
-  startPanelServer(ctx, root, config)
+  const panelState = startPanelServer(ctx, root, config)
+  if (panelState !== null) {
+    if (typeof ctx.inject === 'function') {
+      try {
+        ctx.inject(['sessionController'], () => { void loadPanelCapabilities(ctx, panelState) })
+      } catch {
+        // optional service; the panel falls back to free-text model input
+      }
+    } else {
+      void loadPanelCapabilities(ctx, panelState)
+    }
+  }
+  registerDistillSkill(ctx)
+  startDistillSchedule(ctx, root, config)
   const hubCtx = createHubContext(config)
   const conflict = config?.toolConflict ?? 'skip'
   const disposers: Array<() => void> = []

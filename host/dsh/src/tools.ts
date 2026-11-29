@@ -367,6 +367,27 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
     },
   })
 
+  define({
+    name: 'memory_distill',
+    description:
+      'Scheduled distillation (ADR-0031) without a shell. Actions: status (config + next trigger + due + last run + queue depth), due, start (open a RUN-xxxx batch), material (ledger events + entry index since the watermark), curate (duplicate/merge/aging analysis with the configured thresholds), finish (staged + advances the extraction watermark), fail, queue, config. The hub never calls a model: you distill, and every proposal still needs human approval in the 蒸馏审核 tab.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'due', 'start', 'material', 'curate', 'finish', 'fail', 'queue', 'config'] },
+        runId: { type: 'string', description: 'Batch identity for start/finish/fail (RUN-xxxx).' },
+        trigger: { type: 'string', description: 'schedule | manual | catchup (start only).' },
+        model: { type: 'string', description: 'Model label recorded on the run (start only).' },
+        since: { type: 'string', description: 'Override the material window start (ISO; material only).' },
+        counts: { type: 'object', description: 'finish counts: candidates/proposed/approved/rejected/deferred/autoPromoted.' },
+        error: { type: 'string', description: 'Failure reason (fail only).' },
+      },
+      required: ['action'],
+    },
+    concurrencySafe: false,
+    execute: (args) => hub.runDistillAction(ctx.root, args),
+  })
+
   return definitions
 }
 

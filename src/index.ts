@@ -104,41 +104,56 @@ export {
 // Extraction protocol (trigger-agnostic; ADR-0011)
 export {
   buildExtractionMaterial,
+  countLedgerEventsSince,
   readExtractState,
   writeExtractState,
   EXTRACT_STATE_FILE,
 } from './core/extract.js'
-export type { ExtractionMaterial, ExtractLedgerEvent } from './core/extract.js'
+export type { ExtractionMaterial, ExtractLedgerEvent, ExtractionMaterialOptions } from './core/extract.js'
 export { validateHub } from './core/validate.js'
 export type { ValidationReport, ValidationIssue } from './core/validate.js'
 
 // Panel HTTP surface (ADR-0012: one audited local API for CLI + browser +
 // embedded DSH sidebar panel). Host adapters embed these directly.
 export { startServer, serverUrl, type ServeOptions } from './transport/http.js'
-export { createApiState, gradeFor, type ApiState, type ApprovalGrade } from './transport/server.js'
+export { createApiState, gradeFor, type ApiState, type ApprovalGrade, type DistillCapabilities, type DistillModelOption } from './transport/server.js'
 
 // Curation analysis (ADR-0017): dedupe / merge / aging review for scheduled
 // Scheduled distillation (ADR-0031): schedule config + run records.
 export {
   DISTILL_PROMPT_VERSION,
+  closeReviewedRuns,
   computeDistillStatus,
   defaultDistillConfig,
+  failRunRecord,
+  finishRunRecord,
+  isRunFinished,
   listRuns,
   newRunId,
   normalizeDistillConfig,
+  onDistillConfigChanged,
+  pendingDistillByRun,
   readDistillConfig,
   readRun,
+  startRunRecord,
   writeDistillConfig,
   writeRun,
 } from './core/distill.js'
 export type {
   DistillConfig,
+  DistillModel,
   DistillRun,
   DistillRunCounts,
   DistillRunStatus,
   DistillSchedule,
+  DistillScope,
   DistillStatus,
+  DistillThresholds,
 } from './core/distill.js'
+
+// Shared `memory_distill` tool actions (MCP + DSH host): a scheduled session
+// can run the whole loop without assuming a CLI on PATH.
+export { runDistillAction, distillQueueDepth, type DistillToolAction } from './transport/distill-tool.js'
 
 // extraction runs. Pure analysis — the human gate does the landing.
 export {

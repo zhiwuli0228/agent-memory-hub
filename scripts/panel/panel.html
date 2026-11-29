@@ -731,6 +731,7 @@ function DistillPane() {
   const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
   const [trial, setTrial] = useState(null);
+  const [curate, setCurate] = useState(null);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -772,7 +773,7 @@ function DistillPane() {
   // Dry run: opens a run record but submits no proposals — proves the plumbing.
   const dryRun = async () => {
     const runId = 'RUN-TRIAL-' + Date.now().toString(36).toUpperCase();
-    const start = await j('/api/distill/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'start', runId, trigger: 'manual' }) });
+    const start = await j('/api/distill/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'start', runId, trigger: 'trial' }) });
     if (!start.ok) { toast('试运行失败：' + (start.data?.error ?? ('HTTP ' + start.status)), 'err'); return; }
     const fin = await j('/api/distill/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'finish', runId, counts: { candidates: 0, proposed: 0 } }) });
     setTrial({ runId, ok: fin.ok, watermark: start.data?.run?.watermarkBefore ?? '' });
@@ -780,11 +781,47 @@ function DistillPane() {
     load();
   };
 
+  // Curation preview: the same dedupe/merge/aging pass the skill runs before
+  // proposing. It is O(pending × entries), so it is a button, not a poll.
+  const runCurate = async () => {
+    setCurate({ loading: true });
+    const r = await j('/api/distill/curate');
+    if (!r.ok) { setCurate({ loading: false, error: r.data?.error ?? ('HTTP ' + r.status) }); return; }
+    setCurate({ loading: false, ...r.data });
+  };
+
+  const setModel = (enabled) => {
+    if (!enabled) { patch(['model'], null); return; }
+    const first = (d?.capabilities?.models ?? [])[0];
+    patch(['model'], {
+      provider: first?.provider ?? 'deepseek-account',
+      model: first?.model ?? 'deepseek-flash',
+      reasoningEffort: '',
+    });
+  };
+  const setModelField = (key, value) => {
+    const next = { ...(cfg.model ?? {}) };
+    next[key] = value;
+    if (key === 'reasoningEffort' && value === '') delete next.reasoningEffort;
+    patch(['model'], next);
+  };
+  const models = state.data?.capabilities?.models ?? [];
+
   if (state.loading && state.data === null) return html`<${Loading} />`;
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
   const d = state.data;
   const cfg = draft ?? d.config;
   const runs = d.runs ?? [];
+  const effortOptions = (() => {
+    const hit = models.find((m) => m.provider === cfg.model?.provider && m.model === cfg.model?.model);
+    return hit?.reasoningEfforts ?? [];
+  })();
+  const typesAll = ['decision', 'constraint', 'knowledge', 'process', 'api-catalog', 'runtime-base', 'open-questions', 'playbooks', 'assets'];
+  const toggleType = (type) => {
+    const cur = new Set(cfg.scope?.types ?? []);
+    if (cur.has(type)) cur.delete(type); else cur.add(type);
+    patch(['scope', 'types'], [...cur]);
+  };
 
   return html`
     <div>
@@ -845,11 +882,85 @@ function DistillPane() {
           <${Field} label="时区">
             <input type="text" value=${cfg.schedule.timezone} onChange=${(e) => patch(['schedule', 'timezone'], e.target.value)} />
           <//>
+          <${Field} label="模型（蒸馏会话）" hint="由 DSH 在新会话首步前绑定；指定模型时投递方式为「新建并复用会话」，否则每次新建、跟随宿主默认">
+            <label className="switchrow">
+              <input type="checkbox" checked=${cfg.model !== null} onChange=${(e) => setModel(e.target.checked)} />
+              <span>${cfg.model !== null ? '指定模型' : '跟随宿主默认'}</span>
+            </label>
+            ${cfg.model !== null ? html`
+              <div className="row" style=${{ marginTop: 8 }}>
+                ${models.length > 0 ? html`
+                  <select value=${cfg.model.provider + '|' + cfg.model.model}
+                    onChange=${(e) => {
+                      const [provider, model] = e.target.value.split('|');
+                      patch(['model'], { ...cfg.model, provider, model, reasoningEffort: '' });
+                    }}>
+                    ${models.map((m) => html`<option key=${m.provider + '/' + m.model} value=${m.provider + '|' + m.model}>${m.providerName} / ${m.modelName}</option>`)}
+                  </select>` : html`
+                  <input type="text" value=${cfg.model.provider} placeholder="provider" style=${{ width: 140 }}
+                    onChange=${(e) => setModelField('provider', e.target.value)} />
+                  <input type="text" value=${cfg.model.model} placeholder="model" style=${{ width: 180 }}
+                    onChange=${(e) => setModelField('model', e.target.value)} />`}
+                ${effortOptions.length > 0 ? html`
+                  <select value=${cfg.model.reasoningEffort ?? ''} onChange=${(e) => setModelField('reasoningEffort', e.target.value)}>
+                    <option value="">推理强度 Auto</option>
+                    ${effortOptions.map((effort) => html`<option key=${effort.id} value=${effort.id}>${effort.name}</option>`)}
+                  </select>` : null}
+              </div>` : null}
+          <//>
+          <${Field} label="产出作用域" hint="project=本工作区；domain=晋升到团队域（domainId），仍必须人工批准">
+            <div className="row">
+              <select value=${cfg.scope?.destination ?? 'project'} onChange=${(e) => patch(['scope', 'destination'], e.target.value)}>
+                <option value="project">project（本工作区）</option>
+                <option value="domain">domain（团队域）</option>
+              </select>
+              ${cfg.scope?.destination === 'domain' ? html`
+                <input type="text" value=${cfg.scope.domainId ?? ''} placeholder="domainId" style=${{ width: 160 }}
+                  onChange=${(e) => patch(['scope', 'domainId'], e.target.value)} />` : null}
+            </div>
+          <//>
+          <${Field} label="类型过滤" hint="不选 = 全部类型；只抽选中的知识类型">
+            <div className="daypicker">
+              ${typesAll.map((type) => html`
+                <button key=${type} className=${'daybtn ' + ((cfg.scope?.types ?? []).includes(type) ? 'on' : '')}
+                  onClick=${() => toggleType(type)}>${TYPE_LABELS[type] ?? type}</button>`)}
+            </div>
+          <//>
+          <${Field} label="标签过滤" hint="逗号分隔；包含 = 只抽带这些 tag 的材料，排除 = 跳过">
+            <input type="text" defaultValue=${(cfg.scope?.includeTags ?? []).join(',')} placeholder="包含标签，如 frontend,api"
+              onBlur=${(e) => patch(['scope', 'includeTags'], e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} />
+            <input type="text" defaultValue=${(cfg.scope?.excludeTags ?? []).join(',')} placeholder="排除标签，如 secret,temp"
+              onBlur=${(e) => patch(['scope', 'excludeTags'], e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} />
+          <//>
           <${Field} label="单轮窗口上限（小时）" hint="只取这段时间内的事件">
             <input type="text" value=${String(cfg.window.maxHours)} onChange=${(e) => patch(['window', 'maxHours'], Number(e.target.value) || 72)} />
           <//>
           <${Field} label="单轮候选上限" hint="建议不超过 30，超过审核就容易盲批">
             <input type="text" value=${String(cfg.batch.maxCandidates)} onChange=${(e) => patch(['batch', 'maxCandidates'], Number(e.target.value) || 30)} />
+          <//>
+          <${Field} label="去重阈值" hint="与已入库条目相似度 ≥ 此值 → 建议 supersedes 升版而不是新建">
+            <input type="text" value=${String(cfg.thresholds?.duplicateSimilarity ?? 0.72)}
+              onChange=${(e) => patch(['thresholds', 'duplicateSimilarity'], Number(e.target.value) || 0.72)} />
+          <//>
+          <${Field} label="合并阈值" hint="同类型相似度 ≥ 此值 → 建议合并稿">
+            <input type="text" value=${String(cfg.thresholds?.mergeSimilarity ?? 0.32)}
+              onChange=${(e) => patch(['thresholds', 'mergeSimilarity'], Number(e.target.value) || 0.32)} />
+          <//>
+          <${Field} label="老化复审（天）" hint="超过该天数未验证的条目进入 curate 的 aging 列表">
+            <input type="text" value=${String(cfg.thresholds?.agingDays ?? 90)}
+              onChange=${(e) => patch(['thresholds', 'agingDays'], Number(e.target.value) || 90)} />
+          <//>
+          <${Field} label="最小证据数" hint="每条提案至少携带 N 条原文引用；不够就不提">
+            <input type="text" value=${String(cfg.thresholds?.minEvidenceRefs ?? 1)}
+              onChange=${(e) => patch(['thresholds', 'minEvidenceRefs'], Number(e.target.value) || 0)} />
+          <//>
+          <${Field} label="最小新增事件" hint="安静窗口（新增事件少于 N 条）直接跳过，不空跑模型会话">
+            <input type="text" value=${String(cfg.thresholds?.minEvents ?? 1)}
+              onChange=${(e) => patch(['thresholds', 'minEvents'], Number(e.target.value) || 0)} />
+          <//>
+          <${Field} label="审核积压阈值" hint="蒸馏审核队列达到 N 条时停止生成，先消化">
+            <input type="text" value=${String(cfg.thresholds?.queuePressure ?? 50)}
+              onChange=${(e) => patch(['thresholds', 'queuePressure'], Number(e.target.value) || 50)} />
           <//>
           <${Field} label="错过补偿（天）" hint="落后太久就不再自动补跑，避免一次萃取巨量积压">
             <input type="text" value=${String(cfg.missed.maxCatchupDays)} onChange=${(e) => patch(['missed', 'maxCatchupDays'], Number(e.target.value) || 7)} />
@@ -864,9 +975,29 @@ function DistillPane() {
         <div className="row" style=${{ marginTop: 16 }}>
           <button className="primary" onClick=${save} disabled=${saving}>${saving ? '保存中…' : '保存调度'}</button>
           <button onClick=${dryRun}>立即试运行（不提交提案）</button>
+          <button onClick=${runCurate} disabled=${!!curate?.loading}>${curate?.loading ? '预检中…' : '整理预检（curate）'}</button>
           <button className="ghost" onClick=${load}>刷新</button>
         </div>
         ${trial ? html`<div className="hint">试运行 ${trial.runId} 已完成，未提交任何提案；水位 ${trial.watermark || '空'}。</div>` : null}
+        ${curate && !curate.loading ? (curate.error
+          ? html`<div className="card error-card"><div className="summary">整理预检失败：${curate.error}</div></div>`
+          : html`<div className="card" style=${{ marginTop: 12 }}>
+              <h3>整理预检结果（阈值来自上方配置）</h3>
+              <div className="statline">
+                <span>扫描提案 <b>${curate.proposalsAnalyzed ?? 0}</b></span>
+                <span>已入库 <b>${curate.entriesAnalyzed ?? 0}</b></span>
+                <span>重复 <b>${curate.counts?.duplicates ?? 0}</b></span>
+                <span>可合并 <b>${curate.counts?.merges ?? 0}</b></span>
+                <span>老化 <b>${curate.counts?.aging ?? 0}</b></span>
+                <span>全新 <b>${curate.counts?.fresh ?? 0}</b></span>
+              </div>
+              ${[...(curate.rows?.duplicates ?? []), ...(curate.rows?.merges ?? [])].slice(0, 8).map((row) => html`
+                <div className="summary" key=${(row.proposalId ?? '') + ':' + (row.knowledgeId ?? '')}>
+                  [${row.kind}] ${row.title} · ${Math.round((row.similarity ?? 0) * 100)}% · ${row.suggestedAction}
+                </div>`)}
+              ${curate.counts?.aging ? html`<div className="hint">另有 ${curate.counts.aging} 条老化/冲突候选，在蒸馏审核时逐条决定 deprecate / supersedes。</div>` : null}
+            </div>`)
+          : null}
       </div>
 
       <div className="card">
@@ -886,7 +1017,7 @@ function DistillPane() {
               </div>`)}
           </div>`}
       </div>
-      <div className="hint">hub 不持有模型：这里配置「何时萃取、取多大窗口、产出多少」，真正的蒸馏由宿主 agent 按 memory-distill skill 执行，产物进入「蒸馏审核」独立队列。</div>
+      <div className="hint">hub 只持有配置与批次账本，不调用模型：调度由 DSH 的 schedule 任务对齐（面板保存即更新），没有 DSH 时由外部调度器运行 <code>memhub distill due</code>。真正的蒸馏由宿主 agent 按 memory-distill skill 执行；模型在 DSH 新会话首步前绑定，所有产物进入「蒸馏审核」独立队列。</div>
     </div>`;
 }
 
@@ -1118,3 +1249,4 @@ ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
 </script>
 </body>
 </html>
+

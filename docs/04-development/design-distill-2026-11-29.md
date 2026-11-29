@@ -1,6 +1,9 @@
-# 记忆定时蒸馏萃取：设计提案（待确认）
+# 记忆定时蒸馏萃取：设计提案（已实现，见 ADR-0031）
 
-> 状态：**待用户确认**，确认后才进入实现。
+> 状态：**已实现并回填**（2026-11-29）。决策记录见
+> [ADR-0031](../01-architecture/decisions/ADR-0031-scheduled-distillation.md)；
+> 实现与本文的差异集中在 §7「实现回填」——模型、范围、阈值三组配置在初版设计里
+> 没有，是用户追加要求后补的。
 > 依据：`research-distill-frameworks.md`（架构，496 行/113 源）+ `research-distill-practice.md`（实践，906 行/94 源）。
 > 现有基础：`extract material|done` 水位协议、`curate` 治理分析、pending→人工批准→knowledge 唯一写路径。
 
@@ -167,3 +170,81 @@ SKILL.md 骨架要点：
 3. **skill 放哪**：只放仓库 `skills/`？还是同时注册到 DSH/hub 让其他会话也能用？
 4. **L2 洞察层**（条目→更高层洞察）是否 P1 就要，还是先只做 L1（事件→原子条目）？
 5. **蒸馏审核是否也做「整批批准」**：我建议低风险组可整批、高风险强制逐条，你认可吗？
+
+---
+
+## 7. 实现回填（2026-11-29，ADR-0031）
+
+初版 §2/§5 的配置只有 schedule/window/batch/missed/trust/notify。用户追加要求
+「调度、模型、范围、阈值」都在界面可配，并且要与既有 extract/curate 链路贯通。
+最终落地的增量：
+
+### 7.1 配置形状（`src/core/distill.ts`）
+
+```jsonc
+{
+  "enabled": true,
+  "schedule": { "mode": "weekly", "days": ["MO"], "at": "09:00", "timezone": "Asia/Shanghai" },
+  "model": { "provider": "deepseek-account", "model": "deepseek-flash", "reasoningEffort": "high" }, // null = host default
+  "scope": { "destination": "project|domain", "domainId": "team-a", "types": ["decision"], "includeTags": [], "excludeTags": [] },
+  "window": { "maxHours": 72, "maxEvents": 500 },
+  "batch": { "maxCandidates": 30, "shardEvents": 200 },
+  "thresholds": {
+    "duplicateSimilarity": 0.72, "mergeSimilarity": 0.32, "agingDays": 90,
+    "minEvidenceRefs": 1, "minEvents": 1, "queuePressure": 50
+  },
+  "missed": { "policy": "merge", "maxCatchupDays": 7, "concurrency": "forbid" },
+  "trust": { "autoPromote": false, "autoPromoteTypes": ["knowledge", "assets"], "dailyAutoCap": 5, "autoTtlDays": 90 },
+  "notify": { "onFailure": true, "zeroOutputAlertAfter": 2 }
+}
+```
+
+`normalizeDistillConfig()` 对每个字段钳制；`mergeSimilarity` 强制 `< duplicateSimilarity`；
+similarity 是浮点（早期实现误用整数截断，已修并有测试锁定）。
+
+### 7.2 模型绑定（DSH）
+
+- 有 `model` → DSH 任务用 `new_once`；宿主在 `agent/created` 里按预留 Session id
+  调 `agent.model.select({provider,model,reasoningEffort})`（首步前生效）。
+- 无 `model` → `new`（每次新会话），跟随宿主默认；面板/文档都明示这个取舍。
+- 其他宿主没有该 API：`config.model` 只作为运行记录，不伪造切换。
+
+### 7.3 触发
+
+- DSH：`host/dsh/src/distill-schedule.ts` 把配置对齐成一条 `schedule` 任务
+  （daily/weekly/every；标题 = `memhub:distill:<root hash>:<name>`），启动时、
+  面板保存（core `onDistillConfigChanged`）时、以及 5 分钟兜底轮询时对齐。
+- 外部：`memhub distill due`（退出码 0/1）+ `memhub distill run start/finish`。
+- 工具面：`memory_distill`（MCP + DSH）动作覆盖 status/due/start/material/curate/
+  finish/fail/queue/config，无 shell 的会话也能跑。
+
+### 7.4 extract/curate 贯通
+
+- `material` 受 `window.maxHours/maxEvents` 截断，instruction 明确写
+  `memory_propose` + origin/originId（旧 instruction 指向不存在的 `memhub propose`，已修）。
+- skill 第 2 步之后增加 `curate`，duplicate → supersedes、merge → 合并稿、aging 只提示。
+- `finish` 写 run 记录并把 `records/extract-state.json` 推到材料快照时间；
+  失败不推进。`closeReviewedRuns` 在批次全部处置后把 run 置 `closed`。
+- `staged` 不再算 in-flight，`zeroOutputStreak` 统计 staged/closed 的零产出批次。
+
+### 7.5 面板（`scripts/panel/panel.html`）
+
+「蒸馏」页新增：模型（provider/model/推理强度，DSH 模型目录有则下拉、无则手填）、
+产出作用域（project/domain + domainId）、类型多选、包含/排除标签、六个阈值、
+「整理预检（curate）」按钮与结果、运行历史；保存即写 `config/distill.json`。
+「蒸馏审核」页保持独立（高风险逐条、低风险批量 + 抽样、队列反压）。
+
+### 7.6 验证
+
+- core：`tests/distill-lifecycle.test.ts`（15 例：配置钳制、水位事务、due/staged、
+  安静窗口、interval 锚点、零产出、trial 隔离、closeReviewedRuns、tool 动作、
+  material 截断）+ `tests/distill-api.test.ts`（4 例：面板 API 配置回环、curate 阈值、
+  finish 水位、缺 runId 400）。
+- host：`host/dsh/tests/distill-schedule.test.ts`（7 例：daily/weekly/interval 映射、
+  幂等、更新/删除、new_once + 模型预留、prompt 确定性、双 hub 标题隔离）。
+- 真进程：`node scripts/verify-distill.mjs` 起临时 HTTP 服务，验证面板 HTML/JS 编译、
+  `/api/distill`、`/api/distill/curate`、run start/finish 水位与 due 不重复触发。
+- 实机：plugin_manager 禁用/启用热重载后，live 工具面出现 `memory_distill`、skill
+  目录出现 `memory-distill`、7777 API 返回模型目录与 presets；真实 hub 启用后
+  schedule 任务创建为 `memhub:distill:<hash>:<name>`（有模型时 `new_once` 且预留
+  session id），关闭后任务删除。

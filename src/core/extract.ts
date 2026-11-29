@@ -72,18 +72,52 @@ export interface ExtractionMaterial {
 
 const LEDGER_CAP = 500
 
-export function buildExtractionMaterial(root: string, since?: string): ExtractionMaterial {
+/**
+ * Count ledger events newer than `since` (inclusive-exclusive string order on
+ * ISO timestamps). Used by the quiet-window gate: a scheduled run should be a
+ * no-op when nothing happened, instead of spending a model session to
+ * rediscover that fact.
+ */
+export function countLedgerEventsSince(root: string, since: string): number {
+  const all = readLedger(ledgerPath(root)) as Array<Record<string, unknown>>
+  if (since === '') return all.length
+  return all.filter((r) => typeof r['ts'] === 'string' && (r['ts'] as string) > since).length
+}
+
+export interface ExtractionMaterialOptions {
+  /** Bound the window by wall-clock age (catch-up must not be unbounded). */
+  maxHours?: number
+  /** Cap the number of ledger events returned (oldest dropped, newest kept). */
+  maxEvents?: number
+  /** Extra instruction lines appended by the caller (scope/thresholds/model). */
+  instructionExtra?: string
+}
+
+export function buildExtractionMaterial(
+  root: string,
+  since?: string,
+  options: ExtractionMaterialOptions = {},
+): ExtractionMaterial {
   const state = readExtractState(root)
-  const effectiveSince = since ?? state.lastExtractedAt
-  const nowIso = new Date().toISOString()
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const maxEvents = options.maxEvents !== undefined && options.maxEvents > 0 ? Math.min(options.maxEvents, LEDGER_CAP) : LEDGER_CAP
+
+  let effectiveSince = since ?? state.lastExtractedAt
+  // Bounded catch-up: never replay an ancient backlog just because the host
+  // was offline. The floor is `now - maxHours`.
+  if (options.maxHours !== undefined && options.maxHours > 0) {
+    const floor = new Date(now.getTime() - options.maxHours * 3_600_000).toISOString()
+    if (effectiveSince === '' || effectiveSince < floor) effectiveSince = floor
+  }
 
   const all = readLedger(ledgerPath(root)) as Array<Record<string, unknown>>
   let events = all
   if (effectiveSince !== '') {
     events = all.filter((r) => typeof r['ts'] === 'string' && (r['ts'] as string) > effectiveSince)
   }
-  const truncated = events.length > LEDGER_CAP
-  const projected: ExtractLedgerEvent[] = events.slice(-LEDGER_CAP).map((r) => ({
+  const truncated = events.length > maxEvents
+  const projected: ExtractLedgerEvent[] = events.slice(-maxEvents).map((r) => ({
     ts: String(r['ts'] ?? ''),
     ...(typeof r['actor'] === 'string' ? { actor: r['actor'] as string } : {}),
     ...(typeof r['action'] === 'string' ? { action: r['action'] as string } : {}),
@@ -112,8 +146,13 @@ export function buildExtractionMaterial(root: string, since?: string): Extractio
     pendingTitles: listProposals(root).map((p) => p.frontmatter.title),
     instruction:
       'Distill REUSABLE, host-agnostic knowledge from ledgerEvents. Generalize environment-specific flows ' +
-      '(parameters -> placeholders, per-env details -> a dedicated section). Propose with `memhub propose` ' +
-      '(use supersedes to re-extract an existing entry instead of duplicating). Never re-propose something ' +
-      'already in entries. End the run with `memhub extract done`.',
+      '(parameters -> placeholders, per-env details -> a dedicated section). Submit each proposal with the ' +
+      'host `memory_propose` tool (MCP / DSH) carrying origin="distill" and originId=<RUN-id>; use supersedes ' +
+      'to re-extract an existing entry instead of duplicating. Run `memhub curate` first and let duplicate/merge ' +
+      'rows decide supersedes vs a new entry. Never re-propose something already in entries. Finish the run with ' +
+      '`memhub distill run finish` (that advances the watermark) — never `memhub propose` (no such command).' +
+      (options.instructionExtra !== undefined && options.instructionExtra !== ''
+        ? `\n${options.instructionExtra}`
+        : ''),
   }
 }

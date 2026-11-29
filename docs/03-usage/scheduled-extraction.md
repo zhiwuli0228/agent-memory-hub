@@ -1,6 +1,8 @@
 # 定时萃取与团队记忆协作接线指南
 
-> ADR-0011 §4（触发器无关萃取）+ ADR-0014（闭环：git 仓 = 审核流水线，腾讯 memory hub = 运行时服务）。
+> ADR-0011 §4（触发器无关萃取）+ ADR-0031（定时蒸馏：面板配置 + 独立审核队列）+ ADR-0014（闭环：git 仓 = 审核流水线，腾讯 memory hub = 运行时服务）。
+>
+> 两条模式共用同一套底层：`extract material`（原料/水位）+ `curate`（查重/合并/老化）+ `propose`（候选，人批准）+ `distill run`（批次身份与审核队列）。选一条即可，不要同时跑两套。
 
 ## 闭环全景（三部件，各一个职责）
 
@@ -45,8 +47,9 @@ memhub sync pull  --root $hub
 memhub extract material --root $hub > material.json
 
 # 3. workflow agent 读 material.json 做通用化萃取
-#    → 对每条结论调用 memhub propose（重萃取加 --supersedes）
-#    （这一步由你的 agent 平台执行，模型由平台提供）
+#    → 每条结论调用 memory_propose（DSH / MCP 工具；重萃取加 supersedes）
+#    （这一步由你的 agent 平台执行，模型由平台提供；CLI 没有 propose 命令）
+#    → 先跑 memhub curate 看 duplicate/merge/aging，决定 supersedes 还是新条目
 
 # 4. 人工批准（本地闸门）
 memhub serve --root $hub   # 浏览器收件箱点批准；或 memhub inbox approve PRO-xxx
@@ -55,9 +58,56 @@ memhub serve --root $hub   # 浏览器收件箱点批准；或 memhub inbox appr
 memhub validate --root $hub
 memhub sync push  --root $hub --branch $env:USERNAME --message "daily extraction"
 
-# 6. 推进水位线
+# 6. 推进水位线（ADR-0011 模式；ADR-0031 的 distill run finish 会自动推进）
 memhub extract done --root $hub
 ```
+
+## 模式 B：定时蒸馏（ADR-0031，DSH / 单机推荐）
+
+与模式 A 的区别：**批次有身份、产物进独立审核队列、配置在面板里改、DSH 直接定时唤醒会话**。
+
+### 1. 在面板配置（127.0.0.1:7777 →「蒸馏」）
+
+| 配置组 | 字段 | 默认 |
+| --- | --- | --- |
+| 调度 | `enabled`、`schedule.mode`（daily/weekly/interval）、`at`、`days`、`timezone` | 关闭；weekly 周一 09:00 Asia/Shanghai |
+| 模型 | `model.{provider,model,reasoningEffort}` | null = 宿主默认；指定时 DSH 用 `new_once` 并绑定该模型 |
+| 范围 | `scope.destination`（project/domain）、`domainId`、`scope.types`、`includeTags`、`excludeTags` | project；全部类型；无标签过滤 |
+| 窗口/批次 | `window.maxHours`、`window.maxEvents`、`batch.maxCandidates` | 72h / 500 事件 / 30 条 |
+| 阈值 | `thresholds.duplicateSimilarity`、`mergeSimilarity`、`agingDays`、`minEvidenceRefs`、`minEvents`、`queuePressure` | 0.72 / 0.32 / 90 / 1 / 1 / 50 |
+| 信任 | `trust.autoPromote`（默认关）、`autoPromoteTypes`、`dailyAutoCap`、`autoTtlDays` | 全人工 |
+| 错过 | `missed.maxCatchupDays`、`concurrency` | 7 天 / forbid |
+
+保存后：DSH 宿主把配置对齐成一条 `schedule` 任务（`memhub:distill:<hash>:<name>`），到点新建（或复用）会话，提示词要求 agent 调用 `memory_distill` 工具 + `memory-distill` skill。配置变更立即对齐，无需重启；外部调度器场景在宿主插件配置里设 `distillSchedule: false`（不是 CLI 参数）即可关掉 DSH 侧。
+
+### 2. 一次 run 的协议（工具面，无需 shell）
+
+```
+memory_distill({ action: "due" })        # false → 不跑，读 reasons
+memory_distill({ action: "start" })      # → RUN-xxxx
+memory_distill({ action: "material" })   # 增量事件 + 条目索引 + scope/阈值
+memory_distill({ action: "curate" })     # duplicate / merge / aging
+  … 逐条 memory_propose(origin="distill", originId=RUN-xxxx, sourceRefs=[原文]) …
+memory_distill({ action: "finish", runId, counts: {...} })
+```
+
+- `finish` 只在成功提交后调用：把水位推进到材料快照时间，失败可用 `fail`，水位不动、可安全重跑。
+- 所有候选进「蒸馏审核」独立页签（按 run 批次分组，高风险类型强制逐条），**绝不自动入库**。
+- `autoPromote` 默认关闭；即使开启也只作用于低风险类型且带日配额/TTL（产品规则：审核后方可入库）。
+
+### 3. 外部调度器（没有 DSH / 跨宿主）
+
+```powershell
+memhub distill due --root $hub --json
+# 退出码 0 才跑：
+memhub distill run start --root $hub --run-id $runId --trigger schedule
+memhub extract material --root $hub > material.json
+# … agent 读 material.json，逐条 memory_propose（MCP）…
+memhub distill run finish --root $hub --run-id $runId --counts '{...}'
+```
+
+`memhub distill status` 给出下次触发、上次运行、队列深度、连续零产出；`memhub distill queue` 按 run 分组列出待审批次。
+
 
 ## 平台接线样例
 
@@ -68,7 +118,7 @@ memhub extract done --root $hub
 node C:\path\to\memhub extract material --root C:\mem\my-hub
 # 触发的命令里调用你的 agent CLI（如 claude -p / codex exec）：
 #   "读取 material.json，按 instruction 萃取，对每条结论执行
-#    memhub propose ...，完成后 memhub extract done"
+#    memory_propose（MCP 工具），完成后 memhub extract done"
 ```
 
 ### agent-workflow 平台（如类 MulticA 工具，推荐）
@@ -76,7 +126,7 @@ node C:\path\to\memhub extract material --root C:\mem\my-hub
 1. **定时触发器**：每天一次，选自己的电脑作为执行机
 2. **Agent 步骤**：执行 `memhub extract material --root <hub>`，读 JSON，
    按 instruction 萃取（通用化改写、supersedes 重萃取），逐条
-   `memhub propose`
+   `memory_propose`（MCP 工具；CLI 没有 propose）
 3. **通知步骤**：推送"本轮萃取 N 条，待批准"到你常用的 IM
 4. **人工步骤**：你打开本地控制台批准
 5. **收尾步骤**：`memhub validate` → `memhub sync push --branch <名字>`
@@ -106,8 +156,12 @@ memhub validate --root <checked-out-hub>
 | 命令 | 作用 |
 |---|---|
 | `memhub extract material [--since]` | 萃取原料（喂给任意平台的 agent）|
-| `memhub extract done [--since iso]` | 推进萃取水位线 |
-| `memhub propose` | agent 提案（绝不直接写 knowledge/）|
+| `memhub extract done [--since iso]` | 推进萃取水位线（ADR-0011 模式）|
+| `memory_propose`（MCP/DSH 工具） | agent 提案（绝不直接写 knowledge/；CLI 没有 propose）|
+| `memhub curate` | 查重/合并/老化预检（阈值读蒸馏配置）|
+| `memhub distill status/due` | 调度状态 / 是否该跑（退出码 0=该跑）|
+| `memhub distill run start/finish/fail` | 批次身份与收尾（finish 推进水位）|
+| `memhub distill queue` | 按 run 分组列出蒸馏待审 |
 | `memhub inbox approve <PRO>` | 人工批准（panel 通道更常用）|
 | `memhub validate` | 萃取验证闸门（本地 + CI）|
 | `memhub sync init --remote <url>` | 首次接线：本地 hub ↔ 团队 git 服务 |
