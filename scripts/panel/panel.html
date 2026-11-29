@@ -1451,6 +1451,9 @@ function SettingsPane({ active }) {
   const [federation, setFederation] = useState(null);
   const [newRoot, setNewRoot] = useState('');
   const [migrating, setMigrating] = useState(false);
+  const [centralDraft, setCentralDraft] = useState('');
+  const [personalDraft, setPersonalDraft] = useState('');
+  const [savingFed, setSavingFed] = useState(false);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1465,7 +1468,11 @@ function SettingsPane({ active }) {
     const [r, f] = await Promise.all([j('/api/host/root'), j('/api/federation/status')]);
     if (!r.ok) { setState({ loading: false, err: { title: '根目录读取失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, info: null }); return; }
     setState({ loading: false, err: null, info: r.data });
-    if (f.ok) setFederation(f.data);
+    if (f.ok) {
+      setFederation(f.data);
+      setCentralDraft(f.data?.central?.url ?? '');
+      setPersonalDraft(f.data?.personal?.url ?? '');
+    }
     setNewRoot((prev) => prev || (r.data?.root ?? ''));
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -1481,6 +1488,26 @@ function SettingsPane({ active }) {
     if (!r.ok) { toast('迁移失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('已复制到 ' + to + '，正在更新插件配置…页面会自动刷新', 'ok');
     setTimeout(() => { try { window.location.reload(); } catch {} }, 2500);
+  };
+
+  const saveFederation = async () => {
+    const centralUrl = centralDraft.trim();
+    const personalUrl = personalDraft.trim();
+    if (!centralUrl) { toast('中心仓地址不能为空', 'err'); return; }
+    setSavingFed(true);
+    const payload = { centralUrl };
+    if (personalUrl) payload.personalUrl = personalUrl;
+    const r = await j('/api/federation/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    setSavingFed(false);
+    if (!r.ok) { toast('保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    if (r.data?.federation) setFederation(r.data.federation);
+    setCentralDraft(r.data?.federation?.central?.url ?? centralUrl);
+    setPersonalDraft(r.data?.federation?.personal?.url ?? personalUrl);
+    toast(r.data?.renamedBackup ? '已保存；旧 GitHub origin 已改名为 backup' : '远程仓库配置已保存', 'ok');
   };
 
   const copyRemote = async (text, label) => {
@@ -1562,6 +1589,28 @@ function SettingsPane({ active }) {
         ${fed.backupRemotes?.length ? html`
           <div className="hint">其他 remote（备份/旧仓，不属于三层）：${fed.backupRemotes.map((r) => html`<code key=${r.name}>${r.name}=${r.url}</code>`)}</div>` : null}
         <div className="hint">个人只进个人仓；团队/部门进中心仓。团队默认不可见，检索时显式带 <code>--team &lt;id&gt;</code>；部门层由管理员维护。地址和账号来自本地 <code>.git/config</code>、<code>hub.yaml</code> 与 <code>~/.ssh/config</code>，不会显示私钥。</div>
+      </div>
+
+      <div className="card">
+        <h3>手动配置远程仓库</h3>
+        <div className="summary">这里不是只读面板：保存后会直接更新本地 <code>.git</code> / <code>.git-personal</code> 与 <code>hub.yaml</code>。账号可以写在 URL 里（如 <code>bob@43.138.213.197:/srv/...</code>），也可以用 SSH alias（由 <code>~/.ssh/config</code> 解析）。</div>
+        <div className="hint">中心仓（团队 + 部门共享）</div>
+        <div className="row" style=${{ marginTop: 6 }}>
+          <input className="grow" type="text" value=${centralDraft} spellCheck=${false}
+            placeholder="例如 bob@43.138.213.197:/srv/memhub/central.git 或 memhub-bob:/srv/memhub/central.git"
+            onChange=${(e) => setCentralDraft(e.target.value)} />
+        </div>
+        <div className="hint">个人仓（仅 knowledge-private/，多机同步）</div>
+        <div className="row" style=${{ marginTop: 6 }}>
+          <input className="grow" type="text" value=${personalDraft} spellCheck=${false}
+            placeholder="例如 bob@43.138.213.197:/srv/memhub/personal/bob.git"
+            onChange=${(e) => setPersonalDraft(e.target.value)} />
+        </div>
+        <div className="row" style=${{ marginTop: 10 }}>
+          <button className="primary" onClick=${saveFederation} disabled=${savingFed}>${savingFed ? '保存中…' : '保存并应用'}</button>
+          <button onClick=${load} disabled=${savingFed}>撤销</button>
+        </div>
+        <div className="hint">保存中心仓时若旧 <code>origin</code> 是 GitHub，会先改名为 <code>backup</code>，避免覆盖旧备份。不会保存密码；请用 SSH key。</div>
       </div>
 
       <div className="card">

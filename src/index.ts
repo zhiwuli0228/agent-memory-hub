@@ -47,7 +47,9 @@ export {
 export { migrateHub } from './core/migrate.js'
 export type { MigrateHubOptions, MigrateHubResult } from './core/migrate.js'
 export { federationStatus } from './core/federation.js'
-export type { FederationStatus, FederationTierCounts } from './core/federation.js'
+export type { FederationStatus, FederationRemote, FederationTierCounts } from './core/federation.js'
+export { configureFederation } from './core/federation-config.js'
+export type { FederationConfigInput, FederationConfigResult } from './core/federation-config.js'
 
 // Atomic writes
 export { atomicWrite } from './core/atomic.js'

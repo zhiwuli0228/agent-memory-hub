@@ -12,7 +12,7 @@
 | 成员 B | 独立 Windows 电脑 | **待用户提供公钥**（本轮先用本机临时 Bob 账号模拟） |
 
 云上 **没有改动** 既有业务 hub `/home/ubuntu/memory-hub`（3 条条目，GitHub origin 不变）；
-测试使用独立 `/srv/memhub` 和 `/home/ubuntu/memhub-e2e`，memhub 0.1.69 安装在
+测试使用独立 `/srv/memhub` 和 `/home/ubuntu/memhub-e2e`，memhub 0.1.70 安装在
 `/home/ubuntu/memhub-e2e/prefix`（不覆盖 `/usr/bin/memhub` 的 0.1.19）。
 
 ## 2. 拓扑（ADR-0034）
@@ -144,8 +144,9 @@ alicePrivateHidden=true / centralHasNoPersonalState=true`，证明脚本本身�
 - **单中心 + 每人个人仓**的三级链路已在云服 + 本机跑通；
 - 团队层可见性（默认不可见、`--team` 可见）与个人层物理隔离通过；
 - 双仓方案被证伪并记录在 ADR-0034；
-- 测试：core 263、host 26；
+- 测试：core 266、host 26；
 - 独立电脑是剩余验收项，不能宣称三机全部完成。
+
 
 
 

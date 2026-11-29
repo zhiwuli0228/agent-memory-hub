@@ -29,6 +29,7 @@ import {
 import { countLedgerEventsSince, readExtractState } from '../core/extract.js'
 import { analyzeCurate } from '../core/curate.js'
 import { federationStatus } from '../core/federation.js'
+import { configureFederation } from '../core/federation-config.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 
 /**
@@ -427,6 +428,16 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       }
       case 'GET /api/federation/status': {
         return ok(federationStatus(state.hubRoot))
+      }
+      case 'POST /api/federation/config': {
+        const centralUrl = typeof body?.['centralUrl'] === 'string' ? body['centralUrl'] : undefined
+        const personalUrl = typeof body?.['personalUrl'] === 'string' ? body['personalUrl'] : undefined
+        const result = configureFederation(state.hubRoot, {
+          ...(centralUrl !== undefined ? { centralUrl } : {}),
+          ...(personalUrl !== undefined ? { personalUrl } : {}),
+        })
+        if (!result.ok) return bad(400, result.error ?? '配置失败')
+        return ok(result)
       }
       case 'GET /api/inbox': {
         // ADR-0021: large-team triage — group by domain so each domain's

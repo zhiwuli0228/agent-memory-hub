@@ -6,7 +6,7 @@
 
 **🩹 `memhub` 全局命令静默退出修复（2026-11-29，v0.1.58/0.1.68）**：`npm i -g` 后 `memhub help` exit 0 但零输出。根因是 `bin/memhub.js` 用 `import('../dist/cli.js')` 交接，`process.argv[1]` 是启动器而非 `dist/cli.js`，入口守卫不触发；裸 `memhub` 又被 `argv.length > 2` 挡住。修复：启动器置 `MEMHUB_CLI_LAUNCHED=1`，守卫接受该标记/启动器路径并去掉参数门槛；新增真实 spawn 启动器回归测试（help/裸调用/未知命令）。教训：启动器/入口守卫必须有端到端测试，单测 `main()` 覆盖不到。
 
-**🧭 三级协同远程信息显式展示（2026-11-29，v0.1.69）**：面板「设置 → 三级协同」按个人/团队/部门三行显示仓库地址、远程账号、服务器:端口、权限与内容说明；API `/api/federation/status` 新增 `central/personal`（url/scheme/account/accountSource/host/port/path/alias）、`servers`、`remotes`、`backupRemotes`。SSH alias（如 `memhub-bob`）从 `~/.ssh/config` 解析 User/HostName/Port，不显示私钥；其他 remote（GitHub memory-hub-data 等）单列为备份/旧仓，避免与中心仓混淆。测试 core 263。
+**🧭 三级协同远程信息显式展示（2026-11-29，v0.1.70）**：面板「设置 → 三级协同」按个人/团队/部门三行显示仓库地址、远程账号、服务器:端口、权限与内容说明；API `/api/federation/status` 新增 `central/personal`（url/scheme/account/accountSource/host/port/path/alias）、`servers`、`remotes`、`backupRemotes`。SSH alias（如 `memhub-bob`）从 `~/.ssh/config` 解析 User/HostName/Port，不显示私钥；其他 remote（GitHub memory-hub-data 等）单列为备份/旧仓，避免与中心仓混淆。测试 core 266；面板另提供「手动配置远程仓库」输入中心仓/个人仓 URL，保存后直接更新 `.git`、`.git-personal` 与 `hub.yaml`，旧 GitHub origin 自动改名为 backup。
 
 **📁 DSH 记忆根目录：零配置解析 + 明确设置 + 一键迁移（2026-11-29，ADR-0032）**：**root 解析** `config.root → $MEMHUB_ROOT → cwd 向上最近的已初始化 hub → ~/mem-hub`；`autoInit` 默认 true，缺失时自动初始化（`autoInit:false` 保留只读）；控制台随插件常开（`panelPort:0` 允许 OS 分配），端口经 `webserver/index-inject` 注入 `__MEMHUB_PANEL_BASE__`，客户端不再写死 7777——修复“装完插件面板打不开/无 hub 直接自禁用”。**明确设置**：Host 导出 `Config`，client half 注册 `plugins.row.config`（key `dsh-agent-memory-hub#agent-memory-hub-dsh`），bundle 页插件行出现「配置」，可设 `root/panelPort/toolConflict/autoInit/distillSchedule`；只导出 Config 不会自动生成行内配置页。**DSH-only 不需要 CLI**；不再建议设机器级 `MEMHUB_ROOT`，其他工具优先 `--root`。**一键迁移**：面板顶部「设置」页 → 记忆根目录（全局）→ 复制校验整个 hub → 更新 DSH 插件 root → 重载，旧目录保留；CLI `memhub migrate --from 旧 --to 新 [--move]`。测试：core 263、host 26（root 优先级/autoInit/端口发布/迁移/取消）。
 
@@ -97,6 +97,8 @@
 3. Step 3：transport——MCP stdio + CLI，四宿主复验
 4. Step 4：审批 + 账本 + `memhub serve` 面板
 5. Step 5：`memhub pack / hook / extract` 注入器/萃取器
+
+
 
 
 

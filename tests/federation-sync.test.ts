@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -11,6 +11,7 @@ import { syncCommand } from '../src/cli.js'
 import { personalCommand } from '../src/cli.js'
 import { createApiState, handleApi } from '../src/transport/server.js'
 import { federationStatus } from '../src/core/federation.js'
+import { configureFederation } from '../src/core/federation-config.js'
 import type { LedgerRecord } from '../src/core/ledger.js'
 
 function helpers() {
@@ -134,6 +135,39 @@ describe('single central repo federation', () => {
     expect(status.central.host).toBe('example.com')
     expect(status.central.path).toBe('/srv/memhub/central.git')
     expect(status.servers[0]?.accounts).toContain('bob')
+  })
+
+  it('manually configures central + personal remotes from the panel', () => {
+    const root = hub()
+    const configured = configureFederation(root, {
+      centralUrl: 'bob@example.com:/srv/memhub/central.git',
+      personalUrl: 'bob@example.com:/srv/memhub/personal/bob.git',
+    })
+    expect(configured.ok).toBe(true)
+    expect(existsSync(join(root, '.git-personal'))).toBe(true)
+    const status = federationStatus(root)
+    expect(status.central.account).toBe('bob')
+    expect(status.central.host).toBe('example.com')
+    expect(status.personal.url).toBe('bob@example.com:/srv/memhub/personal/bob.git')
+    expect(readFileSync(join(root, 'hub.yaml'), 'utf8')).toContain('personal-remote: bob@example.com:/srv/memhub/personal/bob.git')
+  })
+
+  it('manual remote config is reachable through the panel API', () => {
+    const root = hub()
+    const response = handleApi(createApiState(root), 'POST', '/api/federation/config', {
+      centralUrl: 'alice@example.com:/srv/memhub/central.git',
+      personalUrl: 'alice@example.com:/srv/memhub/personal/alice.git',
+    })
+    expect(response.status).toBe(200)
+    const body = response.body as { federation?: { central?: { account?: string } } }
+    expect(body.federation?.central?.account).toBe('alice')
+  })
+
+  it('rejects credentials in a remote URL', () => {
+    const root = hub()
+    const configured = configureFederation(root, { centralUrl: 'https://user:secret@example.com/central.git' })
+    expect(configured.ok).toBe(false)
+    expect(configured.error).toContain('密码')
   })
 
   it('department proposals land in the department layer', () => {
