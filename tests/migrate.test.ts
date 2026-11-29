@@ -48,6 +48,23 @@ describe('hub root migration', () => {
     expect(ledger.some((r) => r['type'] === 'hub.migrated' && r['from'] === source && r['to'] === target)).toBe(true)
   })
 
+  it('copies entry by entry without a staging sibling', () => {
+    // Cross-volume cpSync onto a destination directly under a drive root fails
+    // with EPERM on Windows, so the copy is done per entry into the created
+    // folder. No `*.migrating-*` sibling may be left behind.
+    const source = hub()
+    commitKnowledge(source, {
+      type: 'knowledge', title: '逐项复制', summary: 's', scope: { level: 'global' }, tags: [], body: 'b',
+      sourceRefs: ['note: n'], actor: 'human',
+    }, helpers())
+    const parent = mkdtempSync(join(tmpdir(), 'amh-migrate-entries-'))
+    const target = join(parent, 'fresh')
+    const result = migrateHub(source, target)
+    expect(result.entries).toBe(1)
+    expect(readdirSync(parent)).toEqual(['fresh'])
+    expect(readdirSync(target).sort()).toEqual(['hub.yaml', 'journal', 'knowledge', 'pending', 'records', '.gitignore', 'MEMORY-HUB.md', 'history'].sort())
+  })
+
   it('never re-creates an existing parent, including a drive root', () => {
     // Regression: dirname('D:\\memory') is 'D:\\', and Node on Windows refuses
     // mkdir on a drive root with EPERM. Unconditional mkdirSync(parent) made
