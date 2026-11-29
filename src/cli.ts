@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { ErrorCode, HubError } from './core/errors.js'
 import { atomicWrite } from './core/atomic.js'
 import { initHub, isHubInitialized, LEDGER_FILE, readHubConfig } from './core/hub.js'
+import { migrateHub } from './core/migrate.js'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from './core/ledger.js'
 import { acquireLock, assertFencing, lockInfo, releaseLock } from './core/lock.js'
 import { registerWorkspace, resolveWorkspace } from './core/registry.js'
@@ -97,6 +98,10 @@ interface CliArgs {
   repairId?: string
   rejectPending?: boolean
   rollbackApproved?: boolean
+  /** migrate: source/destination and whether to remove the source after verify */
+  from?: string
+  to?: string
+  move?: boolean
 }
 
 /** Recursive directory collector (titleCache mtime bump after pull). */
@@ -204,6 +209,17 @@ function parseArgs(argv: string[]): CliArgs {
       case '--root':
         args.root = argv[i + 1] ?? args.root
         i += 1
+        break
+      case '--from':
+        args.from = argv[i + 1]
+        i += 1
+        break
+      case '--to':
+        args.to = argv[i + 1]
+        i += 1
+        break
+      case '--move':
+        args.move = true
         break
       case '--workspace':
         args.workspace = argv[i + 1]
@@ -406,6 +422,22 @@ export function main(argv: string[]): number {
   const command = args._[0]
   try {
     switch (command) {
+      case 'migrate': {
+        // Move the authoritative hub directory. Default is copy + verify
+        // (old path stays as a backup); --move removes it only after verify.
+        if (args.from === undefined || args.to === undefined) {
+          throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub migrate --from <old-root> --to <new-root> [--move]')
+        }
+        const result = migrateHub(args.from, args.to, { move: args.move === true })
+        out({
+          ok: true,
+          ...result,
+          nextStep: args.move === true
+            ? `已迁移；把 DSH 插件配置的 root 设为 ${result.to}，其他工具更新 MEMHUB_ROOT / --root`
+            : `已复制并验证；把 DSH 插件配置的 root 设为 ${result.to}，确认无误后再删除旧目录 ${result.from}`,
+        }, true)
+        return 0
+      }
       case 'init': {
         const root = resolve(args.root)
         const result = initHub(root)
@@ -1728,6 +1760,10 @@ function printHelp(): void {
   console.log(`memhub — agent-memory-hub CLI
 
   memhub init --root <dir>            initialize a hub directory
+  memhub migrate --from <old> --to <new> [--move]
+                                      copy + verify the whole hub, then switch
+                                      DSH plugin root; --move deletes the old
+                                      directory only after verification
   memhub install <host> [--root <dir>] [--home <dir>] [--no-env]
                                       register the MCP server into a host's
                                       config (claude-code | opencode | gemini |

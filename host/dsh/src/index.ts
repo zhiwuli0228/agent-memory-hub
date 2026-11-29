@@ -1,5 +1,7 @@
 import { execSync } from 'node:child_process'
 import * as hub from 'agent-memory-hub'
+import z from '@deepseek-ai/schemastery'
+import { isAbsolute } from 'node:path'
 import { resolveHubRoot, type AdapterConfig, type AgentLike, type HostContext, type ToolDefinition } from './host-types.js'
 import { createTools, createHubContext } from './tools.js'
 import { reconcileDistillSchedule, ensureRepairTasks, type ScheduleService, type ScheduleTask } from './distill-schedule.js'
@@ -66,9 +68,54 @@ function listenWithRetry(ctx: HostContext, state: ReturnType<typeof hub.createAp
   }, `${name}-panel`)
 }
 
+interface ConfigEditor {
+  entries?(): Array<{ id?: string; name?: string }>
+  edit(
+    entry: unknown,
+    update: (current: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<unknown>
+}
+
+async function updatePluginRoot(ctx: HostContext, to: string): Promise<void> {
+  const editor = ctx.get?.('configEditor') as ConfigEditor | undefined
+  const entry = ctx.fiber?.entry
+    ?? editor?.entries?.().find((candidate) => candidate.name === 'dsh-agent-memory-hub' || candidate.id === 'include:agent-memory-hub-dsh')
+  if (entry === undefined || editor === undefined) {
+    throw new Error(
+      `configEditor unavailable; set the plugin's root to ${to} in DSH Settings → Plugins`,
+    )
+  }
+  await editor.edit(entry, (current) => ({ ...current, root: to }))
+}
+
 function startPanelServer(ctx: HostContext, root: string, config?: AdapterConfig): ReturnType<typeof hub.createApiState> | null {
   try {
-    const state = hub.createApiState(root)
+    // One-click migration: copy + verify synchronously (the response is sent
+    // before the plugin restart), then persist `root` through the config
+    // editor. A config failure is logged; the old panel keeps running.
+    const migrateRoot = (to: string) => {
+      try {
+        const editor = ctx.get?.('configEditor') as ConfigEditor | undefined
+        if (editor === undefined) {
+          return {
+            ok: false,
+            error: 'configEditor unavailable; copy manually with `memhub migrate --from 旧 --to 新` and set root in DSH Settings → Plugins',
+          }
+        }
+        const result = hub.migrateHub(root, to)
+        void updatePluginRoot(ctx, to)
+          .then(() => ctx.logger?.info(`agent-memory-hub-dsh: migrated hub to ${to}; plugin root updated`))
+          .catch((error: unknown) => {
+            ctx.logger?.warn(
+              `agent-memory-hub-dsh: hub copied to ${to} but plugin root was not saved: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          })
+        return { ok: true, root: to, result, configUpdate: 'pending' as const }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    const state = hub.createApiState(root, undefined, undefined, migrateRoot)
     state.capabilities = { models: [], presets: [], scheduleDriver: 'dsh' }
     listenWithRetry(ctx, state, resolvePanelPort(config))
     return state
@@ -277,8 +324,36 @@ async function loadPanelCapabilities(
   }
 }
 
+/**
+ * Plugin settings schema (DSH Plugin Manager → settings). `root` is the one
+ * explicit place to choose the memory hub; an empty value keeps the legacy
+ * $MEMHUB_ROOT / cwd fallback so existing installs keep working.
+ */
+export const Config = z.object({
+  root: z.string()
+    .description('记忆根目录（绝对路径）。留空 = $MEMHUB_ROOT 或当前工作目录；跨机器/迁移后请填固定路径，例如 D:\\mem\\my-hub')
+    .default(''),
+  panelPort: z.number()
+    .min(1)
+    .max(65535)
+    .description('审核面板端口，默认 7777；同一台机器的多个 DSH profile 必须错开')
+    .default(7777),
+  toolConflict: z.union([z.const('skip'), z.const('suffix')])
+    .description('与旧插件/其他插件工具重名时：skip 保留现有工具，suffix 注册为 memory_*__amh')
+    .default('skip'),
+  distillSchedule: z.boolean()
+    .description('把定时蒸馏配置同步为 DSH schedule 任务；关闭时由外部调度器运行 memhub distill due')
+    .default(true),
+})
+
 export function apply(ctx: HostContext, config?: AdapterConfig): void {
   const root = resolveHubRoot(config)
+  if (!isAbsolute(root)) {
+    ctx.logger?.warn(
+      `agent-memory-hub-dsh: hub root must be an absolute path (got ${JSON.stringify(root)}); set root in DSH Settings → Plugins`,
+    )
+    return
+  }
   if (!hub.isHubInitialized(root)) {
     ctx.logger?.warn(
       `agent-memory-hub-dsh: hub not initialized at ${root} — memory tools disabled until \`memhub init --root ${root}\` runs`,

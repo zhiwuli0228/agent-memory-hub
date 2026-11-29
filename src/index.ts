@@ -30,8 +30,7 @@ export { newLockToken } from './core/ids.js'
 
 // Hub lifecycle
 export {
-  HUB_DIRS,
-  KNOWLEDGE_TYPES_DIR,
+  HUB_DIRS,  KNOWLEDGE_TYPES_DIR,
   HUB_CONFIG,
   HUB_README,
   LEDGER_FILE,
@@ -45,6 +44,8 @@ export {
   pendingDir,
   journalDir,
 } from './core/hub.js'
+export { migrateHub } from './core/migrate.js'
+export type { MigrateHubOptions, MigrateHubResult } from './core/migrate.js'
 
 // Atomic writes
 export { atomicWrite } from './core/atomic.js'

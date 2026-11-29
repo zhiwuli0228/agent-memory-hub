@@ -48,6 +48,8 @@ export interface HostContext {
   }
   /** Optional service lookup (schedule, sessionController, ...). */
   get?(name: string): unknown
+  /** Loader fiber of this plugin row; used to persist the root via configEditor. */
+  fiber?: { entry?: unknown }
   /** Cordis event subscription; used for `agent/created` model binding. */
   on?(name: string, listener: (...args: unknown[]) => unknown): () => void
   /** Cordis optional-injection: run `callback` once the dependency is ready. */

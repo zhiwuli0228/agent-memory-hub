@@ -132,12 +132,32 @@ export interface ApiState {
   index: SearchIndex
   metrics: SearchMetrics
   capabilities?: DistillCapabilities
+  /** DSH adapter fills this: copy the hub and update the plugin config root. */
+  migrateRoot?: (to: string) => {
+    ok: boolean
+    root?: string
+    error?: string
+    result?: unknown
+    configUpdate?: 'pending' | 'done' | 'failed'
+  }
 }
 
-export function createApiState(hubRoot: string, workspaceArg?: string, capabilities?: DistillCapabilities): ApiState {
+export function createApiState(
+  hubRoot: string,
+  workspaceArg?: string,
+  capabilities?: DistillCapabilities,
+  migrateRoot?: ApiState['migrateRoot'],
+): ApiState {
   const workspace = resolveWorkspace(process.cwd(), workspaceArg)
   const index = buildIndex(hubRoot, () => new Date().toISOString())
-  return { hubRoot, workspace, index, metrics: emptyMetrics(index), ...(capabilities !== undefined ? { capabilities } : {}) }
+  return {
+    hubRoot,
+    workspace,
+    index,
+    metrics: emptyMetrics(index),
+    ...(capabilities !== undefined ? { capabilities } : {}),
+    ...(migrateRoot !== undefined ? { migrateRoot } : {}),
+  }
 }
 
 export interface ApiResponse {
@@ -388,6 +408,22 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           state.metrics = emptyMetrics(state.index)
           return ok({ ok: true, ...result })
         })
+      }
+      case 'GET /api/host/root': {
+        return ok({
+          root: state.hubRoot,
+          migrateSupported: typeof state.migrateRoot === 'function',
+        })
+      }
+      case 'POST /api/host/root/migrate': {
+        if (typeof state.migrateRoot !== 'function') {
+          return bad(501, 'this panel is running standalone; use `memhub migrate --from <old> --to <new>` and update the host config')
+        }
+        const to = String(body?.['to'] ?? '').trim()
+        if (to === '') return bad(400, 'to is required (new absolute hub root)')
+        const result = state.migrateRoot(to)
+        if (!result.ok) return bad(400, result.error ?? 'migration failed')
+        return ok(result)
       }
       case 'GET /api/inbox': {
         // ADR-0021: large-team triage — group by domain so each domain's

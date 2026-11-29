@@ -12,19 +12,30 @@ install_bundle dsh-agent-memory-hub@0.1.0
 
 或任何 npm 客户端：`npm i dsh-agent-memory-hub`
 
-## 配置
+## 配置（明确设置记忆根目录）
 
-插件的 hub 目录解析顺序：`$MEMHUB_ROOT` → 会话工作目录里含 `hub.yaml` 的目录 → 合成目录。
-想固定指向某个 hub，在你的 profile patch 里 override：
+DSH **Settings → Plugins → Agent Memory Hub** 的配置表单就是唯一入口：
 
-```yaml
-- override:
-    id: agent-memory-hub-dsh
-    config:
-      root: 'C:\mem\my-hub'
+| 字段 | 说明 |
+|---|---|
+| `root` | **记忆根目录（绝对路径）**。留空 = `$MEMHUB_ROOT` 或当前工作目录（兼容旧装法）；新机器建议填固定路径，如 `D:\mem\my-hub` |
+| `panelPort` | 审核面板端口，默认 7777；同一台机器多个 profile 要错开 |
+| `toolConflict` | 与旧 `dsh-memory-hub` 等重名时：`skip` 保留现有工具，`suffix` 注册为 `memory_*__amh` |
+| `distillSchedule` | 是否把定时蒸馏配置同步为 DSH schedule 任务 |
+
+首次使用：
+
+```sh
+memhub init --root D:\mem\my-hub
 ```
 
-与旧版 `dsh-memory-hub` 插件共存时，加 `toolConflict: suffix`（工具注册为 `memory_*__amh`）。
+然后在插件设置里把 `root` 填成同一路径；插件重载后工具才注册。`root` 未初始化时插件会在日志里明确提示，不静默落到别处。
+
+### 一键迁移
+
+- 面板「蒸馏」页 → **记忆根目录** → 填新绝对路径 → **迁移并切换**：复制并校验整个 hub、更新 DSH 插件 `root`、插件重启；旧目录保留为备份。
+- CLI：`memhub migrate --from <旧目录> --to <新目录>`（默认复制+校验；`--move` 在校验通过后删除旧目录）。
+- 其他工具：迁移后更新 `memhub mcp --root <新目录>`、`MEMHUB_ROOT`，或重跑 `memhub install <host> --root <新目录>`。
 
 ## 工具面（9 个）
 

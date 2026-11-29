@@ -1,0 +1,90 @@
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { initHub } from '../src/core/hub.js'
+import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from '../src/core/ledger.js'
+import { commitKnowledge, createProposal, listProposals } from '../src/core/store.js'
+import { migrateHub } from '../src/core/migrate.js'
+import { createApiState, handleApi } from '../src/transport/server.js'
+import { main } from '../src/cli.js'
+import type { LedgerRecord } from '../src/core/ledger.js'
+
+function helpers() {
+  return {
+    readSequences,
+    writeSequences,
+    appendLedger: (root: string, record: LedgerRecord) => appendLedger(ledgerPath(root), record),
+  }
+}
+
+function hub(): string {
+  const root = mkdtempSync(join(tmpdir(), 'amh-migrate-'))
+  initHub(root)
+  return root
+}
+
+describe('hub root migration', () => {
+  it('copies and verifies the whole hub, leaves the source, ledgers the move', () => {
+    const source = hub()
+    const first = commitKnowledge(source, {
+      type: 'knowledge', title: '迁移条目', summary: 's', scope: { level: 'global' }, tags: [], body: 'b',
+      sourceRefs: ['note: n'], actor: 'human',
+    }, helpers())
+    createProposal(source, {
+      type: 'knowledge', title: '迁移待审', summary: 's', scope: { level: 'global' }, tags: [], body: 'b',
+      sourceRefs: ['note: n'],
+    }, helpers())
+    const target = join(mkdtempSync(join(tmpdir(), 'amh-migrate-target-')), 'new-hub')
+    const result = migrateHub(source, target)
+    expect(result.mode).toBe('copy')
+    expect(result.entries).toBe(1)
+    expect(result.proposals).toBe(1)
+    expect(existsSync(join(target, 'hub.yaml'))).toBe(true)
+    expect(existsSync(join(target, first.path.replace(source, '')))).toBe(true)
+    expect(listProposals(target)).toHaveLength(1)
+    expect(existsSync(join(source, 'hub.yaml'))).toBe(true)
+    const ledger = readLedger(ledgerPath(target)) as Array<Record<string, unknown>>
+    expect(ledger.some((r) => r['type'] === 'hub.migrated' && r['from'] === source && r['to'] === target)).toBe(true)
+  })
+
+  it('refuses an existing non-empty destination and same directory', () => {
+    const source = hub()
+    const target = mkdtempSync(join(tmpdir(), 'amh-migrate-busy-'))
+    writeFileSync(join(target, 'keep.txt'), 'x')
+    expect(() => migrateHub(source, target)).toThrow(/not empty/)
+    expect(() => migrateHub(source, source)).toThrow(/same directory/)
+  })
+
+  it('--move removes the source only after verification', () => {
+    const source = hub()
+    const target = join(mkdtempSync(join(tmpdir(), 'amh-migrate-move-')), 'moved')
+    const result = migrateHub(source, target, { move: true })
+    expect(result.mode).toBe('move')
+    expect(existsSync(join(target, 'hub.yaml'))).toBe(true)
+    expect(existsSync(join(source, 'hub.yaml'))).toBe(false)
+  })
+
+  it('CLI migrate copies and prints the next step', () => {
+    const source = hub()
+    const target = join(mkdtempSync(join(tmpdir(), 'amh-migrate-cli-')), 'cli-hub')
+    expect(main(['migrate', '--from', source, '--to', target])).toBe(0)
+    expect(existsSync(join(target, 'hub.yaml'))).toBe(true)
+    expect(existsSync(join(source, 'hub.yaml'))).toBe(true)
+  })
+
+  it('API migration delegates to the host bridge and reports unsupported standalone', () => {
+    const root = hub()
+    const calls: string[] = []
+    const state = createApiState(root, undefined, undefined, (to) => {
+      calls.push(to)
+      return { ok: true, root: to, configUpdate: 'pending' }
+    })
+    const res = handleApi(state, 'POST', '/api/host/root/migrate', { to: 'D:\\mem\\next' })
+    expect(res.status).toBe(200)
+    expect(calls).toEqual(['D:\\mem\\next'])
+    const standalone = createApiState(root)
+    const no = handleApi(standalone, 'POST', '/api/host/root/migrate', { to: 'D:\\mem\\next' })
+    expect(no.status).toBe(501)
+  })
+})

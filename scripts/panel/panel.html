@@ -787,6 +787,9 @@ function DistillPane() {
   const [saving, setSaving] = useState(false);
   const [trial, setTrial] = useState(null);
   const [curate, setCurate] = useState(null);
+  const [rootInfo, setRootInfo] = useState(null);
+  const [newRoot, setNewRoot] = useState('');
+  const [migrating, setMigrating] = useState(false);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -798,7 +801,8 @@ function DistillPane() {
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
-    const r = await j('/api/distill');
+    const [r, hr] = await Promise.all([j('/api/distill'), j('/api/host/root')]);
+    if (hr.ok) { setRootInfo(hr.data); setNewRoot((prev) => prev || (hr.data?.root ?? '')); }
     if (!r.ok) { setState({ loading: false, err: { title: '蒸馏状态加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, data: null }); return; }
     setState({ loading: false, err: null, data: r.data });
     setDraft(r.data.config);
@@ -823,6 +827,18 @@ function DistillPane() {
     if (!r.ok) { toast('保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('调度已保存', 'ok');
     load();
+  };
+
+  const migrateRoot = async () => {
+    const to = newRoot.trim();
+    if (!to) { toast('请填写新的记忆根目录（绝对路径）', 'err'); return; }
+    if (to === rootInfo?.root) { toast('新目录和当前根目录相同', 'err'); return; }
+    setMigrating(true);
+    const r = await j('/api/host/root/migrate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to }) });
+    setMigrating(false);
+    if (!r.ok) { toast('迁移失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已复制到 ' + to + '，正在更新插件配置…页面会自动刷新', 'ok');
+    setTimeout(() => { try { window.location.reload(); } catch {} }, 2500);
   };
 
   // Dry run: opens a run record but submits no proposals — proves the plumbing.
@@ -888,6 +904,19 @@ function DistillPane() {
         <span>待确认 <b>${d.deferredDepth ?? 0}</b></span>
         <span>待修复 <b>${(d.repairs ?? []).length}</b></span>
         <span>连续零产出 <b>${d.zeroOutputStreak ?? 0}</b></span>
+      </div>
+
+      <div className="card">
+        <h3>记忆根目录</h3>
+        <div className="path">当前：<code>${rootInfo?.root ?? '（未知）'}</code></div>
+        ${rootInfo?.migrateSupported ? html`
+          <div className="row" style=${{ marginTop: 10 }}>
+            <input className="grow" type="text" value=${newRoot} placeholder="新的绝对路径，例如 D:\\mem\\my-hub"
+              onChange=${(e) => setNewRoot(e.target.value)} />
+            <button className="primary" onClick=${migrateRoot} disabled=${migrating}>${migrating ? '迁移中…' : '迁移并切换'}</button>
+          </div>
+          <div className="hint">一键迁移：复制并校验整个 hub → 更新 DSH 插件 root → 插件重启；旧目录默认保留为备份。单机 CLI 用 <code>memhub migrate --from 旧 --to 新</code>。若刷新后根目录未变，说明 profile 层覆盖了 root，请到 DSH 插件设置里手动改。</div>`
+          : html`<div className="hint">当前是独立面板。用 CLI 迁移：<code>memhub migrate --from 旧目录 --to 新目录</code>，再把工具的 <code>--root</code> / <code>MEMHUB_ROOT</code> 指向新目录。</div>`}
       </div>
 
       ${d.reasons && d.reasons.length ? html`
