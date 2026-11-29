@@ -98,9 +98,9 @@ ssh-keygen -t ed25519 -N "" -C "amh-bob-e2e" -f $env:USERPROFILE\.ssh\amh_bob_ed
 Get-Content $env:USERPROFILE\.ssh\amh_bob_ed25519.pub
 ```
 
-拿到公钥后：在云上替换 bob `authorized_keys`，然后把 0.1.66 tarball 放到
-`/srv/memhub/dist/` 供其 `scp`；再执行成员 B 接入命令（`sync init` central、
-`personal init` bob、拉取/检索/私有写入）。
+拿到公钥后：在云上替换 bob `authorized_keys`，然后在独立电脑运行
+`scripts/cloud-e2e/bob-onboarding.ps1`（自动下载 tarball、建 SSH alias、初始化
+hub、接 central/personal 并验证三级可见性）。
 
 ## 6. 结论
 
