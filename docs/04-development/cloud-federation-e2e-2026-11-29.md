@@ -68,14 +68,22 @@
 - Bob 直接 `push --force master` → `direct push to master denied`；
 - Bob 推 `bob/dept-test` 且包含 `knowledge/department/` → `department tier is administrator-maintained`；
 - Bob 正常 `bob/team-ops` 分支 → 允许，管理员合并；
+- 新分支以 master 为 base 时只比较 merge-base..new，避免把继承来的 department 层误判为“修改部门层”；
 - `knowledge-private/`、`.git-personal/` 路径 → 拒绝。
 
-### 3.6 故障降级
+### 3.6 冲突/回滚
+
+A、B 各自从 master 建分支修改同一条 `PRC-000001.md` 并推送。管理员合并 A 分支
+fast-forward 后合并 B 分支 → git 报 `CONFLICT (content)`；`git merge --abort`
+恢复，未产生静默覆盖。当前策略是显式冲突交人工，管理员解决或退回对应分支。
+本次测试后管理员已 reset 回 `origin/master`。
+
+### 3.7 故障降级
 
 `memhub sync pull --remote <不存在的路径>` 返回 `ok:false`，本地部门/团队条目仍在，
 索引不受影响；不会静默覆盖。回滚通过中心 git 的显式 revert/历史恢复，不自动改写。
 
-### 3.7 管理视图
+### 3.8 管理视图
 
 `GET /api/federation/status` 与面板「设置 → 三级协同」返回个人/团队/部门/项目计数、
 中心仓与个人仓 remote；`memhub sync status --json` 同样带 `federation` 字段。
@@ -88,6 +96,7 @@
 | 2 | `sync push --remote` 只影响 pre-pull，最终仍推 origin | push 使用 `remote ?? origin`；显式 URL 不 `-u` |
 | 3 | `personal sync` 的 `.git-personal/` 被主 git `add -A` 提交，随团队分支泄漏到 central | init 模板加 `.git-personal/`；`personal init/sync` 与 `sync` 升级旧 hub、`git rm --cached` 清理；测试锁定 |
 | 4 | 部门层无法通过 CLI 提案 | `propose --input` 支持 `department:true` / `--department`；MCP/DSH `memory_propose` 同步加 `department` |
+| 5 | pre-receive 把新分支整棵树当“改动”，正常团队分支因继承 department 被拒 | 新分支比较 `merge-base(master,new)..new`，只检查实际改动 |
 
 ## 5. 待完成（独立电脑）
 

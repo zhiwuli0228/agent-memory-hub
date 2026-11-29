@@ -34,7 +34,15 @@ while read -r old new ref; do
   esac
 
   if [ "$old" = "0000000000000000000000000000000000000000" ]; then
-    files=$(git ls-tree -r --name-only "$new")
+    # New branch: diff against master's merge-base, not the whole tree — a
+    # normal team branch already contains the department layer inherited from
+    # master and must not be rejected just for carrying it.
+    base=$(git merge-base "$new" refs/heads/master 2>/dev/null || true)
+    if [ -n "$base" ]; then
+      files=$(git diff-tree --no-commit-id --name-only -r "$base..$new")
+    else
+      files=$(git ls-tree -r --name-only "$new")
+    fi
   else
     files=$(git diff-tree --no-commit-id --name-only -r "$old..$new")
   fi
