@@ -698,6 +698,16 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         path: entry.path,
         layer: memoryLayer(entry.frontmatter),
         layerRole: memoryRole(entry.frontmatter),
+        scenario: {
+          trigger: typeof entry.frontmatter.extra['scenario_trigger'] === 'string' ? entry.frontmatter.extra['scenario_trigger'] : '',
+          context: typeof entry.frontmatter.extra['scenario_context'] === 'string' ? entry.frontmatter.extra['scenario_context'] : '',
+          outcome: typeof entry.frontmatter.extra['scenario_outcome'] === 'string' ? entry.frontmatter.extra['scenario_outcome'] : '',
+          refs: resolveSources(state.hubRoot, idList(entry.frontmatter.extra['scenario_refs'])),
+        },
+        core: {
+          principle: typeof entry.frontmatter.extra['core_principle'] === 'string' ? entry.frontmatter.extra['core_principle'] : '',
+          appliesTo: typeof entry.frontmatter.extra['core_applies_to'] === 'string' ? entry.frontmatter.extra['core_applies_to'] : '',
+        },
         derivedFrom: resolveSources(state.hubRoot, idList(entry.frontmatter.extra['derived_from'])),
       })
     }
@@ -745,6 +755,29 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       const tags = Array.isArray(body?.['tags']) ? (body?.['tags'] as string[]).map(String) : existing.frontmatter.tags
       const requestedLayer = body?.['layer']
       if (requestedLayer !== undefined && !isMemoryLayer(requestedLayer)) return bad(400, 'layer must be L1, L2 or L3')
+      const scenarioInput = body?.['scenario'] as Record<string, unknown> | undefined
+      const coreInput = body?.['core'] as Record<string, unknown> | undefined
+      const extraUpdates: Record<string, string> = {}
+      if (scenarioInput !== undefined) {
+        for (const key of ['trigger', 'context', 'outcome'] as const) {
+          if (typeof scenarioInput[key] === 'string') extraUpdates[`scenario_${key}`] = scenarioInput[key] as string
+        }
+        if (scenarioInput['refs'] !== undefined) {
+          const refs = idList(scenarioInput['refs'])
+          for (const ref of refs) {
+            try { getEntry(state.hubRoot, ref) } catch { return bad(400, `scenario.refs references an unknown entry: ${ref}`) }
+          }
+          extraUpdates['scenario_refs'] = refs.join(' ')
+        }
+      }
+      if (coreInput !== undefined) {
+        if (typeof coreInput['principle'] === 'string') extraUpdates['core_principle'] = coreInput['principle']
+        if (typeof coreInput['appliesTo'] === 'string') extraUpdates['core_applies_to'] = coreInput['appliesTo']
+      }
+      if (requestedLayer !== undefined) {
+        extraUpdates['layer'] = requestedLayer
+        extraUpdates['layer_role'] = roleForLayer(requestedLayer)
+      }
       return withWriteLock(state.hubRoot, () => {
         const updated = commitKnowledge(
           state.hubRoot,
@@ -756,7 +789,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
             scope: existing.frontmatter.scope,
             tags,
             body: nextBody,
-            ...(requestedLayer !== undefined ? { extra: { layer: requestedLayer, layer_role: roleForLayer(requestedLayer) } } : {}),
+            ...(Object.keys(extraUpdates).length > 0 ? { extra: extraUpdates } : {}),
             actor: 'panel',
           },
           { readSequences, writeSequences, appendLedger: (root, record) => appendLedger(ledgerPath(root), record) },

@@ -425,6 +425,10 @@ function MemoryPane({ navCount }) {
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [reason, setReason] = useState('');
+  const [scenarioTrigger, setScenarioTrigger] = useState('');
+  const [scenarioContext, setScenarioContext] = useState('');
+  const [scenarioOutcome, setScenarioOutcome] = useState('');
+  const [scenarioRefs, setScenarioRefs] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -525,7 +529,11 @@ function MemoryPane({ navCount }) {
   const openEntry = async (id) => {
     const r = await j('/api/entries/' + encodeURIComponent(id));
     if (!r.ok) { toast('打开失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
-    setDetail({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', path: r.data.path ?? '', derivedFrom: r.data.derivedFrom ?? [] });
+    setDetail({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', path: r.data.path ?? '', derivedFrom: r.data.derivedFrom ?? [], layer: r.data.layer, layerRole: r.data.layerRole, scenario: r.data.scenario, core: r.data.core });
+    setScenarioTrigger(r.data.scenario?.trigger ?? '');
+    setScenarioContext(r.data.scenario?.context ?? '');
+    setScenarioOutcome(r.data.scenario?.outcome ?? '');
+    setScenarioRefs((r.data.scenario?.refs ?? []).map((x) => x.id).join(' '));
     setEditing(false);
   };
   const startEdit = () => { setSummary(detail.frontmatter.summary ?? ''); setBody(detail.body); setEditing(true); setReason(''); };
@@ -543,6 +551,17 @@ function MemoryPane({ navCount }) {
     });
     if (!r.ok) { toast('分层失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('已设为 ' + layerLabel(layer) + ' · v' + (r.data.version ?? '?'), 'ok');
+    refresh();
+    openEntry(detail.id);
+  };
+  const saveScenario = async () => {
+    const refs = scenarioRefs.split(/[\s,]+/).filter(Boolean);
+    const r = await j('/api/entries/' + encodeURIComponent(detail.id) + '/update', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scenario: { trigger: scenarioTrigger, context: scenarioContext, outcome: scenarioOutcome, refs } }),
+    });
+    if (!r.ok) { toast('场景保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('场景信息已保存 · v' + (r.data.version ?? '?'), 'ok');
     refresh();
     openEntry(detail.id);
   };
@@ -763,6 +782,20 @@ function MemoryPane({ navCount }) {
                   <button onClick=${() => rollbackSources(false)}>恢复全部来源</button>
                   <button className="danger" onClick=${() => rollbackSources(true)}>回退并废弃本条目</button>
                 </div>
+              </div>` : null}
+            ${layerOf(detail) === 'L2' ? html`
+              <div className="evidence" style=${{ display: 'block', margin: '10px 0' }}>
+                <div><b>场景记忆 L2</b> —— 关联原子记忆，形成可复用场景：</div>
+                <label>触发条件</label>
+                <input type="text" value=${scenarioTrigger} onChange=${(e) => setScenarioTrigger(e.target.value)} placeholder="例如：网关持续 502" />
+                <label>上下文</label>
+                <input type="text" value=${scenarioContext} onChange=${(e) => setScenarioContext(e.target.value)} placeholder="例如：生产 API 网关 / 连接池" />
+                <label>结论</label>
+                <input type="text" value=${scenarioOutcome} onChange=${(e) => setScenarioOutcome(e.target.value)} placeholder="定位到的根因或处理结果" />
+                <label>关联原子 ID（空格或逗号分隔）</label>
+                <input type="text" value=${scenarioRefs} onChange=${(e) => setScenarioRefs(e.target.value)} placeholder="KNO-000001 PRC-000002" />
+                ${detail.scenario?.refs?.length ? html`<div className="summary">已关联：${detail.scenario.refs.map((s) => `${s.id} ${s.title}`).join(' / ')}</div>` : null}
+                <div className="row" style=${{ marginTop: 8 }}><button onClick=${saveScenario}>保存场景信息</button></div>
               </div>` : null}
             <pre>${detail.body}</pre>
             <label>废弃 / 删除原因（必填）</label>

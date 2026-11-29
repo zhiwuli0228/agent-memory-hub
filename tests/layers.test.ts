@@ -47,11 +47,19 @@ describe('memory layers', () => {
     const entry = commitKnowledge(root, {
       type: 'knowledge', title: 'layer test', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['n'], actor: 'human',
     }, helpers as any)
+    const atom = commitKnowledge(root, {
+      type: 'knowledge', title: 'atom', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['n'], actor: 'human',
+    }, helpers as any)
     const api = createApiState(root)
-    const r = handleApi(api, 'POST', `/api/entries/${entry.id}/update`, { layer: 'L2' })
+    const r = handleApi(api, 'POST', `/api/entries/${entry.id}/update`, {
+      layer: 'L2',
+      scenario: { trigger: 't', context: 'c', outcome: 'o', refs: [atom.id] },
+    })
     expect(r.status).toBe(200)
     const detail = handleApi(api, 'GET', `/api/entries/${entry.id}`)
     expect((detail.body as any).layer).toBe('L2')
+    expect((detail.body as any).scenario.trigger).toBe('t')
+    expect((detail.body as any).scenario.refs[0].id).toBe(atom.id)
   })
 })
 
