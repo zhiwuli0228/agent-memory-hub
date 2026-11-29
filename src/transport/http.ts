@@ -90,7 +90,12 @@ async function route(state: ApiState, req: IncomingMessage, res: ServerResponse,
     return
   }
   if (req.method === 'GET' && (path === '/' || path === '/panel')) {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      // The panel is rebuilt with the plugin; a cached iframe would keep
+      // showing an old bundle (e.g. a button that only exists in source).
+      'cache-control': 'no-store, must-revalidate',
+    })
     res.end(PANEL_HTML)
     return
   }
