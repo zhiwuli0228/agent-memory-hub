@@ -72,6 +72,8 @@ interface CliArgs {
   host?: string
   token?: string
   team?: string
+  /** propose: write to the department (global) layer */
+  department?: boolean
   teamRepo?: string
   deptRepo?: string
   domainTokens?: string
@@ -119,9 +121,27 @@ function* walkDirsHub(base: string): Generator<string> {
  * their whole hub (including knowledge-private/) via a SECOND git dir in the
  * same work tree (.git-personal — separate index, own excludes without the
  * knowledge-private ignore). Never touches the central remote. */
+/** Make sure the main `knowledge/` repo never commits personalCommand's own
+ * `.git-personal` directory. Older hubs predate the template line; `personal
+ * init/sync` upgrades them in place before any git add. */
+function ensurePersonalIgnored(root: string): void {
+  const path = join(root, '.gitignore')
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  if (!/^\.git-personal\/$/m.test(text)) {
+    atomicWrite(path, `${text.trimEnd()}${text.trimEnd() === '' ? '' : '\n'}.git-personal/\n`)
+  }
+  // Upgrade a hub that already tracked the internal personal git dir before
+  // the ignore line existed: untrack it (the objects remain recoverable from
+  // git history, but future shared commits stay clean).
+  if (git(root, ['ls-files', '.git-personal']).ok) {
+    git(root, ['rm', '-r', '--cached', '.git-personal'])
+  }
+}
+
 export function personalCommand(root: string, sub: string, remote?: string): { ok: boolean; [key: string]: unknown } {
   const personalDir = join(root, '.git-personal')
   const gd = ['--git-dir', personalDir, '--work-tree', root]
+  ensurePersonalIgnored(root)
   if (sub === 'init') {
     if (remote === undefined || remote === '') return { ok: false, error: 'usage: memhub personal init --remote git@github.com:<you>/memory-hub-<user>.git' }
     if (!existsSync(personalDir)) {
@@ -291,6 +311,9 @@ function parseArgs(argv: string[]): CliArgs {
       case '--team':
         args.team = argv[i + 1]
         i += 1
+        break
+      case '--department':
+        args.department = true
         break
       case '--team-repo':
         args.teamRepo = argv[i + 1]
@@ -742,6 +765,7 @@ export function main(argv: string[]): number {
                 ? (item['distilledFrom'] as unknown[]).map(String).map((id) => id.trim()).filter((id) => id !== '')
                 : []
               const team = typeof item['team'] === 'string' && item['team'] !== '' ? item['team'] : (args.team ?? '')
+              const department = item['department'] === true || args.department === true
               const isPrivate = item['private'] === true
               if (isPrivate) {
                 const committed = commitKnowledge(root, {
@@ -761,7 +785,7 @@ export function main(argv: string[]): number {
                 type: type as Parameters<typeof createProposal>[1]['type'],
                 title,
                 summary,
-                scope: team !== '' ? { level: 'domain', domainId: team } : { level: 'project', workspaceId: workspace.workspaceId },
+                scope: department ? { level: 'global' } : team !== '' ? { level: 'domain', domainId: team } : { level: 'project', workspaceId: workspace.workspaceId },
                 tags,
                 body,
                 sourceRefs,
@@ -771,7 +795,7 @@ export function main(argv: string[]): number {
                 ...(originId !== undefined ? { originId } : {}),
                 actor: 'model',
               }, { readSequences, writeSequences, appendLedger: (r, record) => appendLedger(ledgerPath(r), record) })
-              results.push({ index, proposalId: proposal.id, path: proposal.path, scope: team !== '' ? `team:${team}` : `project:${workspace.workspaceId}` })
+              results.push({ index, proposalId: proposal.id, path: proposal.path, scope: department ? 'department' : team !== '' ? `team:${team}` : `project:${workspace.workspaceId}` })
             } catch (error) {
               results.push({ index, error: error instanceof Error ? error.message : String(error) })
             }
@@ -1604,6 +1628,7 @@ export async function publishCommand(
 /** ADR-0011: the hub root IS a git repository — sync delegates to git. */
 /** Exported for tests: git-backed center sync (ADR-0013). */
 export function syncCommand(root: string, sub: string, remote?: string, message?: string, branch?: string): { ok: boolean; [key: string]: unknown } {
+  ensurePersonalIgnored(root)
   const inside = git(root, ['rev-parse', '--is-inside-work-tree'])
   if (sub === 'init') {
     if (!inside.ok) {
@@ -1654,7 +1679,15 @@ export function syncCommand(root: string, sub: string, remote?: string, message?
     const add = git(root, ['add', '-A'])
     if (!add.ok) return { ok: false, error: add.output }
     const commit = git(root, ['commit', '-m', message ?? 'memhub sync: memory update'])
-    const push = branch !== undefined ? git(root, ['push', '-u', 'origin', branch]) : git(root, ['push', '-u', 'origin', 'HEAD'])
+    // `--remote` is the write target in federation (member: origin=dept for
+    // reads, push target=team). Do not `-u` a raw URL: it would replace the
+    // branch's tracking origin.
+    const pushTarget = remote ?? 'origin'
+    const push = remote !== undefined
+      ? git(root, ['push', pushTarget, branch ?? 'HEAD'])
+      : branch !== undefined
+        ? git(root, ['push', '-u', 'origin', branch])
+        : git(root, ['push', '-u', 'origin', 'HEAD'])
     return {
       ok: push.ok,
       committed: commit.ok ? 'yes' : 'nothing to commit',
@@ -1677,18 +1710,20 @@ export function syncCommand(root: string, sub: string, remote?: string, message?
     const head = git(root, ['rev-parse', 'HEAD'])
     const hasCommit = head.ok
     const branchName = hasCommit ? (git(root, ['rev-parse', '--abbrev-ref', 'HEAD']).output || 'master').trim() : 'master'
-    const pull = remote !== undefined
-      ? (() => {
-          const fetched = git(root, ['fetch', remote, branchName])
-          if (!fetched.ok) {
-            // ADR-0024: a freshly created remote repo has no ref yet — that
-            // is an EMPTY remote, not an error. First push seeds it.
-            if (fetched.output.includes("couldn't find remote ref")) return { ok: true, output: '(empty remote — nothing to pull)' }
-            return fetched
-          }
-          return hasCommit ? git(root, ['rebase', 'FETCH_HEAD']) : git(root, ['reset', '--hard', 'FETCH_HEAD'])
-        })()
-      : git(root, ['pull', '--rebase'])
+    // Always fetch an explicit remote+branch: a fresh hub configured with
+    // `sync init --remote <dept>` has no upstream yet, so bare
+    // `git pull --rebase` fails with "no tracking information".
+    const pull = (() => {
+      const target = remote ?? 'origin'
+      const fetched = git(root, ['fetch', target, branchName])
+      if (!fetched.ok) {
+        // ADR-0024: a freshly created remote repo has no ref yet — that
+        // is an EMPTY remote, not an error. First push seeds it.
+        if (fetched.output.includes("couldn't find remote ref")) return { ok: true, output: '(empty remote — nothing to pull)' }
+        return fetched
+      }
+      return hasCommit ? git(root, ['rebase', 'FETCH_HEAD']) : git(root, ['reset', '--hard', 'FETCH_HEAD'])
+    })()
     // Pull only changes FILE mtimes; the titleCache stamps DIRECTORY mtimes,
     // so bump every knowledge dir or a cross-process cache would go stale.
     if (pull.ok) {
@@ -1796,6 +1831,8 @@ function printHelp(): void {
                                       channel for platforms without MCP.
                                       origin="distill" requires originId;
                                       distilledFrom: [ids] records L1 sources.
+                                      item.team=<id> → team layer; item.department=true
+                                      (or --department) → department/global layer.
   memhub validate                     extraction validation over knowledge/ + pending/
                                       (exit 1 on errors — usable as CI gate)
   memhub extract material [--since]   extraction material since the watermark (JSON for

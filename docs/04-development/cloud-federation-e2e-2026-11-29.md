@@ -1,0 +1,91 @@
+# 云地协同 · 三级管理实机测试报告（2026-11-29）
+
+> 目标：真实云服务器 + 本机 + 独立电脑，验证个人/团队/部门三级、同步、隔离、
+> 冲突与降级。本文记录截至本轮的**真实执行**，未执行项明确标注。
+
+## 1. 环境
+
+| 角色 | 机器 | 状态 |
+|---|---|---|
+| 云中心 | 腾讯云 `43.138.213.197`（Ubuntu 24.04, Node 20.20.2） | SSH 可用；已建隔离测试区 `/srv/memhub` 与 `/home/ubuntu/memhub-e2e` |
+| 成员 A | 当前 Windows（`E:\009workspace\dsh\agent-memory-hub`） | 已接入 |
+| 成员 B | 独立 Windows 电脑 | **待用户提供公钥**（本轮先用本机临时 Bob 账号模拟） |
+
+云上 **没有改动** 既有业务 hub `/home/ubuntu/memory-hub`（3 条条目，GitHub origin 不变）；
+测试使用独立 `/srv/memhub` 和 `/home/ubuntu/memhub-e2e`，memhub 0.1.66 安装在
+`/home/ubuntu/memhub-e2e/prefix`（不覆盖 `/usr/bin/memhub` 的 0.1.19）。
+
+## 2. 拓扑（ADR-0034）
+
+```
+/srv/memhub/central.git          中心权威：department + groups + projects
+/srv/memhub/personal/alice.git   个人层（alice 700）
+/srv/memhub/personal/bob.git     个人层（bob 700）
+云用户 alice / bob，各自 SSH key；central 走组 memhub 可写，分支合并审核
+```
+
+## 3. 已执行并通过
+
+### 3.1 部门层
+
+1. 云端 admin hub `central-admin` 初始化，`sync init --remote /srv/memhub/central.git`。
+2. `memhub propose --input` 带 `department: true` → `scope: department`；
+   `inbox approve` → `knowledge/department/knowledge/KNO-000001.md`。
+3. `sync push` 到 central master。
+4. 成员 B `sync pull` 后 `memhub search "department status page"` 命中，`scope.level=global`。
+
+### 3.2 团队层
+
+1. A 建 `team: team-ops` 提案 → `PRC-000001`，落 `knowledge/groups/team-ops/process/`。
+2. `sync push --branch alice/team-ops` → central 分支。
+3. 云端 admin `git fetch/merge --ff-only` → master；central tree 同时含
+   `department/` 与 `groups/team-ops/`。
+4. B `sync pull` 后：
+   - 不带 `--team` 搜索 502 → **0 命中**；
+   - 带 `--team team-ops` → 命中 `PRC-000001`（score 2.792）。
+5. B 追加 `PRC-000002`，推 `bob/team-ops`；admin 合并后 central 含两条团队条目。
+
+### 3.3 个人层
+
+1. A `personal init --remote memhub-alice:/srv/memhub/personal/alice.git`；
+   写 `private:true` → `knowledge-private/knowledge/KNO-000001.md`；`personal sync`。
+2. 第二台 Alice 模拟机 `personal init/sync` 同一仓 → 私有条目出现并可检索
+   （多机个人协同通过）。
+3. B 使用 `personal/bob.git` 写自己的私有条目；B 搜索 Alice 私有内容 **0 命中**。
+4. central tree **无** `knowledge-private/`；Alice 账号读取 Bob 个人仓被 OS 权限拒绝。
+
+### 3.4 账户隔离
+
+- 云上 `alice` / `bob` 独立用户；个人仓 owner 700。
+- 初始 key 因 CRLF 与密码锁定认证失败，已改用 LF `authorized_keys` + 解锁账号；
+  `safe.directory` 配到两个成员账号。
+- **真实独立电脑尚未接入**（见 §5）。
+
+## 4. 本轮发现并修复的真缺陷
+
+| # | 缺陷 | 修复 |
+|---|---|---|
+| 1 | 空 hub `sync pull` 无 upstream，报 “no tracking information” | pull 统一 `fetch <remote> <branch>` + rebase/reset，不再依赖 `git pull` |
+| 2 | `sync push --remote` 只影响 pre-pull，最终仍推 origin | push 使用 `remote ?? origin`；显式 URL 不 `-u` |
+| 3 | `personal sync` 的 `.git-personal/` 被主 git `add -A` 提交，随团队分支泄漏到 central | init 模板加 `.git-personal/`；`personal init/sync` 与 `sync` 升级旧 hub、`git rm --cached` 清理；测试锁定 |
+| 4 | 部门层无法通过 CLI 提案 | `propose --input` 支持 `department:true` / `--department`；MCP/DSH `memory_propose` 同步加 `department` |
+
+## 5. 待完成（独立电脑）
+
+需要用户在该 Windows 电脑执行并回传：
+
+```powershell
+ssh-keygen -t ed25519 -N "" -C "amh-bob-e2e" -f $env:USERPROFILE\.ssh\amh_bob_ed25519
+Get-Content $env:USERPROFILE\.ssh\amh_bob_ed25519.pub
+```
+
+拿到公钥后：在云上替换 bob `authorized_keys`，然后把 0.1.66 tarball 放到
+`/srv/memhub/dist/` 供其 `scp`；再执行成员 B 接入命令（`sync init` central、
+`personal init` bob、拉取/检索/私有写入）。
+
+## 6. 结论
+
+- **单中心 + 每人个人仓**的三级链路已在云服 + 本机跑通；
+- 团队层可见性（默认不可见、`--team` 可见）与个人层物理隔离通过；
+- 双仓方案被证伪并记录在 ADR-0034；
+- 独立电脑是剩余验收项，不能宣称三机全部完成。

@@ -155,7 +155,7 @@ export const TOOLS: Record<string, ToolDef> = {
   },
   memory_propose: {
     description:
-      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the panel or `memhub inbox`. Always include sourceRefs evidence. To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow), pass supersedes: [entryId] — approval upgrades that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
+      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the panel or `memhub inbox`. Always include sourceRefs evidence. To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow), pass supersedes: [entryId] — approval upgrades that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass department: true for the department/global layer. Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -169,6 +169,7 @@ export const TOOLS: Record<string, ToolDef> = {
         body: { type: 'string' },
         sourceRefs: { type: 'array', items: { type: 'string' } },
         team: { type: 'string', description: 'Team/domain id to propose into (else the current project workspace layer).' },
+        department: { type: 'boolean', description: 'true = propose into the department/global layer (human approval still required).' },
         private: { type: 'boolean', description: 'true = write straight into the personal private tier (knowledge-private/, never leaves the hub, no team approval).' },
         supersedes: { type: 'array', items: { type: 'string' }, description: 'Entry id(s) this proposal re-extracts; approval upgrades their version.' },
         distilledFrom: {
@@ -186,6 +187,7 @@ export const TOOLS: Record<string, ToolDef> = {
         const supersedes = args['supersedes'] as string[] | undefined
         const distilledFrom = Array.isArray(args['distilledFrom']) ? (args['distilledFrom'] as unknown[]).map(String) : undefined
         const team = (args['team'] as string | undefined) ?? process.env['MEMHUB_TEAM']
+        const department = args['department'] === true
         const isPrivate = args['private'] === true
         // ADR-0023 personal tier: private memory is per-person, never leaves
         // the hub (push filters it out) and needs no TEAM approval — the
@@ -225,7 +227,7 @@ export const TOOLS: Record<string, ToolDef> = {
             type: args['type'] as KnowledgeType,
             title: String(args['title']),
             summary: String(args['summary']),
-            scope: team !== undefined && team !== '' ? { level: 'domain', domainId: team } : scopeFor(state.workspace),
+            scope: department ? { level: 'global' } : team !== undefined && team !== '' ? { level: 'domain', domainId: team } : scopeFor(state.workspace),
             tags: args['tags'] as string[] | undefined,
             body: String(args['body']),
             sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
@@ -248,7 +250,7 @@ export const TOOLS: Record<string, ToolDef> = {
         return {
           proposalId: proposal.id,
           path: proposal.path,
-          scope: team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace',
+          scope: department ? 'department' : team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace',
           pendingCount,
           nextStep: 'human approval via panel or `memhub inbox approve`',
         }

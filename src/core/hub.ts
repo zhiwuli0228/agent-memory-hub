@@ -128,6 +128,8 @@ function hubGitignoreContent(): string {
 
 # ── 个人私有记忆：按人划分，永不外流 ──
 knowledge-private/
+# memhub personal keeps its own git dir inside the hub; never commit it.
+.git-personal/
 
 # ── per-hub 本地文件：联邦 git 只共享 knowledge/（各 hub 自持配置/说明）──
 # README.md NOT ignored: the central repo carries a tracked design README.

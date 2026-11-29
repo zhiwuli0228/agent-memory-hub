@@ -1,0 +1,90 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { initHub } from '../src/core/hub.js'
+import { commitKnowledge } from '../src/core/store.js'
+import { appendLedger, ledgerPath, readSequences, writeSequences } from '../src/core/ledger.js'
+import { main } from '../src/cli.js'
+import { syncCommand } from '../src/cli.js'
+import { personalCommand } from '../src/cli.js'
+import type { LedgerRecord } from '../src/core/ledger.js'
+
+function helpers() {
+  return {
+    readSequences,
+    writeSequences,
+    appendLedger: (root: string, record: LedgerRecord) => appendLedger(ledgerPath(root), record),
+  }
+}
+
+function hub(): string {
+  const root = mkdtempSync(join(tmpdir(), 'amh-fed-'))
+  initHub(root)
+  return root
+}
+
+function bare(name: string): string {
+  const root = mkdtempSync(join(tmpdir(), `amh-${name}-`))
+  const repo = join(root, 'central.git')
+  const r = spawnSync('git', ['init', '--bare', repo], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(r.stderr)
+  return repo
+}
+
+describe('single central repo federation', () => {
+  it('a fresh member pulls a central repo with no local upstream', () => {
+    const source = hub()
+    commitKnowledge(source, {
+      type: 'knowledge', title: 'Central department note', summary: 's', scope: { level: 'global' },
+      tags: [], body: 'b', sourceRefs: ['note:n'], actor: 'human',
+    }, helpers())
+    const central = bare('central')
+    expect(syncCommand(source, 'init', central).ok).toBe(true)
+    expect(syncCommand(source, 'push', undefined, 'seed').ok).toBe(true)
+
+    const member = hub()
+    expect(syncCommand(member, 'init', central).ok).toBe(true)
+    const pulled = syncCommand(member, 'pull')
+    expect(pulled.ok).toBe(true)
+    expect(readFileSync(join(member, 'knowledge', 'department', 'knowledge', 'KNO-000001.md'), 'utf8')).toContain('Central department note')
+  })
+
+  it('never commits .git-personal or knowledge-private to the central repo', () => {
+    const root = hub()
+    const personal = bare('personal')
+    expect(personalCommand(root, 'init', personal).ok).toBe(true)
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Private note', summary: 's', scope: { level: 'private' },
+      tags: [], body: 'b', sourceRefs: ['note:private'], actor: 'human',
+    }, helpers())
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Shared note', summary: 's', scope: { level: 'global' },
+      tags: [], body: 'b', sourceRefs: ['note:shared'], actor: 'human',
+    }, helpers())
+    expect(personalCommand(root, 'sync').ok).toBe(true)
+    expect(readFileSync(join(root, '.gitignore'), 'utf8')).toContain('.git-personal/')
+
+    const central = bare('central2')
+    expect(syncCommand(root, 'init', central).ok).toBe(true)
+    const pushed = syncCommand(root, 'push', undefined, 'shared only')
+    if (!pushed.ok) throw new Error(JSON.stringify(pushed))
+    expect(pushed.ok).toBe(true)
+    const tree = spawnSync('git', ['--git-dir', central, 'ls-tree', '-r', '--name-only', 'master'], { encoding: 'utf8' }).stdout
+    expect(tree).not.toContain('.git-personal')
+    expect(tree).not.toContain('knowledge-private')
+  })
+
+  it('department proposals land in the department layer', () => {
+    const root = hub()
+    const input = join(root, 'dept.json')
+    writeFileSync(input, JSON.stringify({
+      type: 'knowledge', title: 'Dept policy', summary: 's', body: 'b', sourceRefs: ['note:n'], department: true,
+    }))
+    expect(main(['propose', '--root', root, '--input', input])).toBe(0)
+    expect(main(['inbox', 'approve', 'PRO-000001', '--root', root])).toBe(0)
+    const file = join(root, 'knowledge', 'department', 'knowledge', 'KNO-000001.md')
+    expect(readFileSync(file, 'utf8')).toContain('scope:\n  level: global')
+  })
+})

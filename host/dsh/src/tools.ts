@@ -179,7 +179,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
   define({
     name: 'memory_propose',
     description:
-      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the serve panel or `memhub inbox`. Always include sourceRefs evidence. To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow into a universal one), pass supersedes: [entryId] — approval then bumps that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
+      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the serve panel or `memhub inbox`. Always include sourceRefs evidence. To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow into a universal one), pass supersedes: [entryId] — approval then bumps that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass department: true for the department/global layer. Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
     parameters: {
       type: 'object',
       properties: {
@@ -190,6 +190,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
         body: { type: 'string' },
         sourceRefs: { type: 'array', items: { type: 'string' } },
         team: { type: 'string', description: 'Team/domain id to propose into (else the current project workspace layer).' },
+        department: { type: 'boolean', description: 'true = propose into the department/global layer (human approval still required).' },
         private: { type: 'boolean', description: 'true = write straight into the personal private tier (knowledge-private/, never leaves the hub, no team approval).' },
         supersedes: { type: 'array', items: { type: 'string' }, description: 'Entry id(s) this proposal re-extracts; approval upgrades their version.' },
         distilledFrom: {
@@ -211,6 +212,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
         const supersedes = args['supersedes'] as string[] | undefined
         const distilledFrom = Array.isArray(args['distilledFrom']) ? (args['distilledFrom'] as unknown[]).map(String) : undefined
         const team = (args['team'] as string | undefined) ?? process.env['MEMHUB_TEAM']
+        const department = args['department'] === true
         if (args['private'] === true) {
           // ADR-0023 personal tier: direct write, no team approval, never leaves.
           const committed = hub.commitKnowledge(
@@ -239,7 +241,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
             type: args['type'] as hub.KnowledgeType,
             title: String(args['title']),
             summary: String(args['summary']),
-            scope: team !== undefined && team !== '' ? { level: 'domain', domainId: team } : { level: 'project', workspaceId: ctx.workspace.workspaceId },
+            scope: department ? { level: 'global' } : team !== undefined && team !== '' ? { level: 'domain', domainId: team } : { level: 'project', workspaceId: ctx.workspace.workspaceId },
             tags: args['tags'] as string[] | undefined,
             body: String(args['body']),
             sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
@@ -257,7 +259,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
             appendLedger: (root, record) => hub.appendLedger(hub.ledgerPath(root), record),
           },
         )
-        return { proposalId: proposal.id, path: proposal.path, scope: team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace', pendingCount: hub.listProposals(ctx.root).length, nextStep: 'human approval via panel or `memhub inbox approve`' }
+        return { proposalId: proposal.id, path: proposal.path, scope: department ? 'department' : team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace', pendingCount: hub.listProposals(ctx.root).length, nextStep: 'human approval via panel or `memhub inbox approve`' }
       } finally {
         hub.releaseLock(ctx.root, token)
       }

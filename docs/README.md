@@ -109,6 +109,7 @@ docs/
 - [03-usage/scheduled-extraction.md](03-usage/scheduled-extraction.md) — 模式 A（任意 workflow）/ 模式 B（定时蒸馏）接线
 - [03-usage/portable-scheduler.md](03-usage/portable-scheduler.md) — 不依赖 DSH 的接入：multica / cron / CI（MCP 或 CLI+prompt）
 - [03-usage/configure-root-and-migrate.md](03-usage/configure-root-and-migrate.md) — DSH 设置 root、面板/CLI 一键迁移、其他工具改 `--root`/`MEMHUB_ROOT`
+- [04-development/cloud-federation-e2e-2026-11-29.md](04-development/cloud-federation-e2e-2026-11-29.md) — 云地协同 + 三级管理首轮实机记录（单中心 git + 每人个人仓）
 - [04-development/design-distill-2026-11-29.md](04-development/design-distill-2026-11-29.md) — 设计与实现回填（模型/范围/阈值）
 - [04-development/distill-research-report-2026-11-29.md](04-development/distill-research-report-2026-11-29.md) — 调研综合报告
 - [04-development/research-distill-frameworks.md](04-development/research-distill-frameworks.md) / [research-distill-practice.md](04-development/research-distill-practice.md) — 一手调研全文（架构 / 实践）
