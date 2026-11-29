@@ -1643,11 +1643,18 @@ export async function publishCommand(
 export function syncCommand(root: string, sub: string, remote?: string, message?: string, branch?: string): { ok: boolean; [key: string]: unknown } {
   ensurePersonalIgnored(root)
   const inside = git(root, ['rev-parse', '--is-inside-work-tree'])
+  /** CI/headless hosts have no global git identity; a repository-local neutral
+   * identity is required or `git commit` fails and push reports no HEAD. */
+  const ensureIdentity = () => {
+    if (!git(root, ['config', 'user.email']).ok) git(root, ['config', 'user.email', 'memhub-sync@local'])
+    if (!git(root, ['config', 'user.name']).ok) git(root, ['config', 'user.name', 'memhub-sync'])
+  }
   if (sub === 'init') {
     if (!inside.ok) {
       const init = git(root, ['init'])
       if (!init.ok) return { ok: false, error: init.output }
     }
+    ensureIdentity()
     if (remote !== undefined) {
       const existing = git(root, ['remote', 'get-url', 'origin'])
       if (existing.ok) git(root, ['remote', 'set-url', 'origin', remote])
@@ -1690,6 +1697,7 @@ export function syncCommand(root: string, sub: string, remote?: string, message?
       const switchTo = hasBranch.ok ? git(root, ['checkout', branch]) : git(root, ['checkout', '-b', branch])
       if (!switchTo.ok) return { ok: false, error: switchTo.output }
     }
+    ensureIdentity()
     const add = git(root, ['add', '-A'])
     if (!add.ok) return { ok: false, error: add.output }
     const commit = git(root, ['commit', '-m', message ?? 'memhub sync: memory update'])
