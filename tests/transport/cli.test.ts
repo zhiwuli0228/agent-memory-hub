@@ -1,6 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { main } from '../../src/cli.js'
 import { readLedger } from '../../src/core/ledger.js'
@@ -92,5 +94,34 @@ describe('memhub CLI', () => {
     const ledger = readLedger(join(root, 'records', 'ledger.jsonl')).map((r) => r.type)
     expect(ledger).toContain('dispute.raised')
     expect(ledger).toContain('dispute.overridden')
+  })
+})
+
+/**
+ * The published `bin/memhub.js` launcher runs dist/cli.js as an import, so
+ * process.argv[1] is the launcher and a path-only entry guard never fires:
+ * `memhub` exited 0 printing nothing (v0.1.57). These tests spawn the real
+ * launcher; they need the built dist, which `npm run check` produces.
+ */
+describe('installed bin launcher', () => {
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
+  const binPath = join(repoRoot, 'bin', 'memhub.js')
+  const built = existsSync(join(repoRoot, 'dist', 'cli.js'))
+  const run = (args: string[]) => spawnSync(process.execPath, [binPath, ...args], { encoding: 'utf8' })
+
+  it.skipIf(!built)('prints usage when invoked through the launcher', () => {
+    const help = run(['help'])
+    expect(help.status).toBe(0)
+    expect(help.stdout).toContain('memhub init --root')
+  })
+
+  it.skipIf(!built)('bare invocation prints usage instead of exiting silently', () => {
+    const bare = run([])
+    expect(bare.status).toBe(0)
+    expect(bare.stdout).toContain('memhub init --root')
+  })
+
+  it.skipIf(!built)('unknown command still exits 1 through the launcher', () => {
+    expect(run(['frobnicate']).status).toBe(1)
   })
 })
