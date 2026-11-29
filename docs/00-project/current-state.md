@@ -2,6 +2,8 @@
 
 ## 当前阶段
 
+**🩹 迁移到「已创建的空目录」不再报 EPERM / 没有权限（2026-11-29，v0.1.70）**：用户报告「已经创建 `D:\memory`，迁移记忆根目录仍提示没有权限创建」。排查：**不是 Windows ACL**——`D:\memory` 继承 `Authenticated Users:(M)`，实测普通进程可 `mkdir` 到 `D:\` 根、可建删其子目录、可 rename 整个目录；也没有任何迁移失败日志（迁移只在面板 toast 报错，hub 账本无 `hub.migrated`，`/api/host/root` 仍指向旧目录）。根因在 `migrateHub`：目标已存在时先 `rmSync(to)` 再 `renameSync(staging, to)`——Windows 上目标目录只要被资源管理器/编辑器/终端 cwd 占用，删除即 `EPERM, Permission denied`，而原始错误被直接抛到界面，读起来就是「没有权限」。**修复**：目标已存在（空）时把校验后的副本**逐项移入**该目录（绝不删除用户建的目录；Explorer 打开时移入仍允许），并对 `EPERM/EACCES/EBUSY` 给出可执行提示（关掉占用或改用不存在的路径）。测试 +2（已存在空目录的 copy/move 路径），core 262 + host 26 全绿。**教训**：把「用户已创建目标目录」当成异常态去删除重建，是 Windows 上最容易撞占用错误的写法；失败路径还必须留痕（这次查无日志）。
+
 **☁️ 云地协同 · 三级管理首轮实机（2026-11-29，ADR-0034）**：在腾讯云 `43.138.213.197` 建隔离 `/srv/memhub`（单中心 `central.git` + `personal/alice.git`、`personal/bob.git`）与独立云用户 Alice/Bob；本机成员 A 完成部门层（`department/`）、团队层（`groups/team-ops/`，分支 `alice/team-ops` → 管理员合并）、个人层（`personal/alice.git` 多机同步）实机验证；模拟成员 B 验证默认看不到团队层、`--team team-ops` 可见、个人私有互不可见，且 central 无 `knowledge-private/`。**发现并修复**：fresh pull 无 upstream、`sync push --remote` 仍推 origin、`.git-personal/` 被主 git 提交泄漏到 central（模板 + 自动 untrack）、部门层 CLI/MCP 提案（`department`）。**未完成**：真实 Bob 公钥已写入云端 `bob`；onboarding/verify 脚本已在本机用临时 key 预检通过（临时 key/hub 已清理），等待独立电脑执行并回传证据。报告：[cloud-federation-e2e-2026-11-29.md](../04-development/cloud-federation-e2e-2026-11-29.md)。
 
 **🩹 `memhub` 全局命令静默退出修复（2026-11-29，v0.1.58/0.1.68）**：`npm i -g` 后 `memhub help` exit 0 但零输出。根因是 `bin/memhub.js` 用 `import('../dist/cli.js')` 交接，`process.argv[1]` 是启动器而非 `dist/cli.js`，入口守卫不触发；裸 `memhub` 又被 `argv.length > 2` 挡住。修复：启动器置 `MEMHUB_CLI_LAUNCHED=1`，守卫接受该标记/启动器路径并去掉参数门槛；新增真实 spawn 启动器回归测试（help/裸调用/未知命令）。教训：启动器/入口守卫必须有端到端测试，单测 `main()` 覆盖不到。
@@ -97,6 +99,7 @@
 3. Step 3：transport——MCP stdio + CLI，四宿主复验
 4. Step 4：审批 + 账本 + `memhub serve` 面板
 5. Step 5：`memhub pack / hook / extract` 注入器/萃取器
+
 
 
 
