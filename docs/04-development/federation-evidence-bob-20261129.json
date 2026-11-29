@@ -1,0 +1,11 @@
+{
+  "hub": "C:\\memhub\\bob",
+  "origin": "memhub-bob:/srv/memhub/central.git",
+  "personalRemote": "memhub-bob:/srv/memhub/personal/bob.git",
+  "counts": { "personal": 0, "team": 0, "department": 0, "project": 0 },
+  "departmentVisible": false,
+  "teamHiddenWithoutFlag": true,
+  "teamVisibleWithFlag": false,
+  "alicePrivateHidden": true,
+  "centralHasNoPersonalState": true
+}

@@ -116,6 +116,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bob-onboarding.ps
 
 然后运行 `verify-bob.ps1` 并把 `C:\memhub\bob\federation-evidence.json` 发回。
 
+**第一次真实 Bob 证据（失败）**：独立电脑回传
+`federation-evidence.json`（保存为 [federation-evidence-bob-20261129.json](federation-evidence-bob-20261129.json)）：
+remotes 已写入，但 `counts` 全 0、`departmentVisible=false`、
+`teamVisibleWithFlag=false`。说明 onboarding 在 `sync pull`/`personal sync` 失败后仍继续
+（旧脚本未检查退出码）。已修 onboarding 为 fail-fast，并新增
+`diagnose-bob.ps1` 采集 ssh/git/sync 输出；需要用户在其电脑重跑诊断。
+
 **脚本预检**：在本机用临时 Bob key 完整跑过 onboarding + verify，得到
 `departmentVisible=true / teamHiddenWithoutFlag=true / teamVisibleWithFlag=true /
 alicePrivateHidden=true / centralHasNoPersonalState=true`，证明脚本本身可用。
