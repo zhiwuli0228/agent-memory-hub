@@ -79,6 +79,26 @@ function describeFsFailure(error: unknown, to: string, hint: string): HubError |
 }
 
 /**
+ * Create the destination's parent only when it is missing.
+ *
+ * Calling `mkdirSync(parent, { recursive: true })` unconditionally is the bug
+ * behind "I created D:\memory and it still says no permission to create":
+ * `dirname('D:\memory')` is `'D:\'`, and Node on Windows answers that call with
+ * `EPERM: operation not permitted, mkdir 'D:\'` because a drive root can never
+ * be created. Migrating to any path directly under a drive root therefore
+ * failed before a single byte was copied.
+ * @param dir - directory that must exist afterwards.
+ */
+export function ensureParentDirectory(dir: string): void {
+  if (existsSync(dir)) return
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch (error) {
+    throw describeFsFailure(error, dir, 'could not create the parent folder')
+  }
+}
+
+/**
  * Copy a hub to `to`, verify the copy, ledger the migration in the new hub,
  * and optionally remove the source. Refuses to overwrite anything.
  *
@@ -105,7 +125,7 @@ export function migrateHub(fromInput: string, toInput: string, options: MigrateH
   if (nonEmptyDirectory(to)) {
     throw new HubError(ErrorCode.E_VALIDATION, `destination is not empty: ${to}`, { to })
   }
-  mkdirSync(dirname(to), { recursive: true })
+  ensureParentDirectory(dirname(to))
   const destinationExists = existsSync(to)
   const staging = `${to}.migrating-${Date.now().toString(36)}`
   try {
