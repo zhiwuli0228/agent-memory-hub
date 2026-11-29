@@ -190,6 +190,11 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
         team: { type: 'string', description: 'Team/domain id to propose into (else the current project workspace layer).' },
         private: { type: 'boolean', description: 'true = write straight into the personal private tier (knowledge-private/, never leaves the hub, no team approval).' },
         supersedes: { type: 'array', items: { type: 'string' }, description: 'Entry id(s) this proposal re-extracts; approval upgrades their version.' },
+        distilledFrom: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Accepted entry ids this proposal distills. On approval the new entry records derived_from and these sources are soft-retired (deprecated) with a ledger link so the batch can be rolled back.',
+        },
         origin: { type: 'string', description: 'Provenance tag. Use "distill" for scheduled-distillation output so the proposal lands in the separate 蒸馏审核 queue instead of the instant inbox.' },
         originId: { type: 'string', description: 'Origin batch id (the RUN-xxxx id from `memhub distill run start`). Required alongside origin="distill" so the whole batch groups for review and rollback.' },
       },
@@ -202,6 +207,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
       try {
         hub.assertFencing(ctx.root, token)
         const supersedes = args['supersedes'] as string[] | undefined
+        const distilledFrom = Array.isArray(args['distilledFrom']) ? (args['distilledFrom'] as unknown[]).map(String) : undefined
         const team = (args['team'] as string | undefined) ?? process.env['MEMHUB_TEAM']
         if (args['private'] === true) {
           // ADR-0023 personal tier: direct write, no team approval, never leaves.
@@ -236,6 +242,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
             body: String(args['body']),
             sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
             ...(supersedes !== undefined && supersedes.length > 0 ? { supersedes } : {}),
+            ...(distilledFrom !== undefined && distilledFrom.length > 0 ? { distilledFrom } : {}),
             // ADR-0031: keep scheduled-distillation output out of the instant
             // inbox — the two review queues have different contexts.
             ...(typeof args['origin'] === 'string' && args['origin'] !== '' ? { origin: args['origin'] } : {}),

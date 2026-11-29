@@ -14,14 +14,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   appendLedger,
+  commitKnowledge,
   createApiState,
+  createProposal,
+  getEntry,
   initHub,
   ledgerPath,
   readDistillConfig,
   readExtractState,
+  readSequences,
   startServer,
   serverUrl,
   writeDistillConfig,
+  writeSequences,
 } from '../dist/index.js'
 
 const root = mkdtempSync(join(tmpdir(), 'amh-verify-distill-'))
@@ -117,6 +122,61 @@ async function main() {
       const stored = readDistillConfig(root)
       assert.equal(stored.thresholds.minEvidenceRefs, 2)
       assert.equal(stored.scope.types.join(','), 'decision')
+    })
+
+    // Provenance / retirement / rollback: the review card must resolve the
+    // L1 sources, approval must retire them, rollback must restore them.
+    const helpers = {
+      readSequences,
+      writeSequences,
+      appendLedger: (r, record) => appendLedger(ledgerPath(r), record),
+    }
+    const source = commitKnowledge(root, {
+      type: 'knowledge',
+      title: '验证来源 L1',
+      summary: '被蒸馏的来源',
+      scope: { level: 'project', workspaceId: 'verify' },
+      tags: ['verify'],
+      body: 'L1 正文',
+      sourceRefs: ['note: verify source'],
+      actor: 'human',
+    }, helpers).id
+    const proposal = createProposal(root, {
+      type: 'knowledge',
+      title: '验证蒸馏 L2',
+      summary: '把 L1 蒸馏为 L2',
+      scope: { level: 'project', workspaceId: 'verify' },
+      tags: ['distill'],
+      body: 'L2 正文',
+      sourceRefs: ['note: verify derived'],
+      distilledFrom: [source],
+      origin: 'distill',
+      originId: 'RUN-VERIFY-RETIRE',
+    }, helpers)
+    const queue = await (await fetch(`${base}/api/distill/queue`)).json()
+    const item = queue.batches.flatMap((b) => b.items).find((i) => i.id === proposal.id)
+    check('queue resolves distilledFrom into source rows', () => {
+      assert.equal(item.derivedFrom[0].id, source)
+      assert.equal(item.derivedFrom[0].status, 'accepted')
+    })
+    const approved = await (await fetch(`${base}/api/inbox/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [proposal.id], retireSources: true }),
+    })).json()
+    const row = approved.results[0]
+    check('approval retires the source with a ledger link', () => {
+      assert.ok(row.retiredSources.includes(source))
+      assert.equal(getEntry(root, source).frontmatter.status, 'deprecated')
+    })
+    const rolled = await (await fetch(`${base}/api/distill/rollback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ derivedId: row.knowledgeId }),
+    })).json()
+    check('rollback restores the retired source', () => {
+      assert.ok(rolled.restored.includes(source))
+      assert.equal(getEntry(root, source).frontmatter.status, 'accepted')
     })
   } finally {
     await new Promise((resolve) => server.close(resolve))

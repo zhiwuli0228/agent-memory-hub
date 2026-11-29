@@ -16,6 +16,7 @@ import {
   pendingDistillByRun,
   readDistillConfig,
   readRun,
+  rollbackDistill,
   startRunRecord,
   writeDistillConfig,
   writeRun,
@@ -71,6 +72,34 @@ export type ApprovalGrade = 'individual' | 'batch'
 
 export function gradeFor(type: KnowledgeType): ApprovalGrade {
   return INDIVIDUAL_TYPES.includes(type) ? 'individual' : 'batch'
+}
+
+/** Parse a space-joined or YAML-list id field from frontmatter extra. */
+function idList(value: unknown): string[] {
+  if (typeof value === 'string') return value.split(/\s+/).map((id) => id.trim()).filter((id) => id !== '')
+  if (Array.isArray(value)) return value.map(String).map((id) => id.trim()).filter((id) => id !== '')
+  return []
+}
+
+/** Resolve `distilled_from` ids into the review card's source rows. */
+function resolveSources(root: string, ids: string[]): Array<Record<string, unknown>> {
+  const rows: Array<Record<string, unknown>> = []
+  for (const id of ids) {
+    try {
+      const entry = getEntry(root, id)
+      rows.push({
+        id: entry.frontmatter.id,
+        title: entry.frontmatter.title,
+        type: entry.frontmatter.type,
+        status: entry.frontmatter.status,
+        version: entry.frontmatter.version,
+        summary: entry.frontmatter.summary,
+      })
+    } catch {
+      rows.push({ id, title: '(missing)', type: null, status: 'missing', version: null, summary: '' })
+    }
+  }
+  return rows
 }
 
 /** One routable model the panel can pick for the distillation session. */
@@ -135,7 +164,22 @@ function withWriteLock<T>(hubRoot: string, fn: () => T): T {
   }
 }
 
-function commitOne(hubRoot: string, proposalId: string, note?: string, override = false): { knowledgeId: string; version: number; superseded?: string; git: { committed: boolean; detail?: string } } {
+function commitOne(
+  hubRoot: string,
+  proposalId: string,
+  note?: string,
+  override = false,
+  retireSources?: boolean,
+): {
+  knowledgeId: string
+  version: number
+  superseded?: string
+  derivedFrom?: string[]
+  retiredSources?: string[]
+  retireSkipped?: Array<{ id: string; status: string }>
+  retireErrors?: Array<{ id: string; error: string }>
+  git: { committed: boolean; detail?: string }
+} {
   const proposal = listProposals(hubRoot).find((p) => p.id === proposalId)
   if (proposal === undefined) {
     throw new HubError(ErrorCode.E_NOT_FOUND, `pending proposal not found: ${proposalId}`, { proposalId })
@@ -144,12 +188,26 @@ function commitOne(hubRoot: string, proposalId: string, note?: string, override 
   // origin_id upsert (central side) / supersedes re-extraction, both version-bump.
   // D06: a stale-base revision is isolated as a dispute unless the caller
   // explicitly overrides (the panel asks for confirmation first).
-  const committed = commitProposal(hubRoot, proposal, { readSequences, writeSequences, appendLedger: (root, record) => appendLedger(ledgerPath(root), record) }, { channel: 'panel', note, override })
+  const committed = commitProposal(
+    hubRoot,
+    proposal,
+    { readSequences, writeSequences, appendLedger: (root, record) => appendLedger(ledgerPath(root), record) },
+    { channel: 'panel', note, override, ...(retireSources !== undefined ? { retireSources } : {}) },
+  )
   if ('disputed' in committed && committed.disputed) {
     throw new HubError(ErrorCode.E_CONFLICT, committed.reason, { hint: committed.hint, targetId: committed.targetId, baseVersion: committed.baseVersion, currentVersion: committed.currentVersion })
   }
   const gitCommit = autoCommit(hubRoot, `approve: ${committed.knowledgeId}@v${committed.version} ${proposal.frontmatter.title}`)
-  return { knowledgeId: committed.knowledgeId, version: committed.version, ...(committed.superseded !== undefined ? { superseded: committed.superseded } : {}), git: gitCommit }
+  return {
+    knowledgeId: committed.knowledgeId,
+    version: committed.version,
+    ...(committed.superseded !== undefined ? { superseded: committed.superseded } : {}),
+    ...(committed.derivedFrom !== undefined ? { derivedFrom: committed.derivedFrom } : {}),
+    ...(committed.retiredSources !== undefined ? { retiredSources: committed.retiredSources } : {}),
+    ...(committed.retireSkipped !== undefined ? { retireSkipped: committed.retireSkipped } : {}),
+    ...(committed.retireErrors !== undefined ? { retireErrors: committed.retireErrors } : {}),
+    git: gitCommit,
+  }
 }
 
 /** Route one API request. `body` is the parsed JSON body or undefined. */
@@ -268,6 +326,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const grouped: Record<string, Array<Record<string, unknown>>> = {}
         for (const p of all) {
           const runId = typeof p.frontmatter.extra['origin_id'] === 'string' ? (p.frontmatter.extra['origin_id'] as string) : '(no-run)'
+          const distilledFrom = idList(p.frontmatter.extra['distilled_from'])
           const item = {
             id: p.id,
             type: p.frontmatter.type,
@@ -277,6 +336,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
             grade: gradeFor(p.frontmatter.type),
             sourceRefs: typeof p.frontmatter.extra['source_refs'] === 'string' ? p.frontmatter.extra['source_refs'] : '',
             supersedes: typeof p.frontmatter.extra['supersedes'] === 'string' ? p.frontmatter.extra['supersedes'] : null,
+            /** Entries this proposal distills; approval soft-retires them. */
+            derivedFrom: resolveSources(state.hubRoot, distilledFrom),
             path: p.path,
           }
           ;(grouped[runId] ??= []).push(item)
@@ -284,6 +345,21 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const batches = Object.entries(grouped).map(([runId, items]) => ({ runId, items, run: readRun(state.hubRoot, runId) }))
         batches.sort((a, b) => ((a.run?.startedAt ?? '') < (b.run?.startedAt ?? '') ? 1 : -1))
         return ok({ total: all.length, batches })
+      }
+      case 'POST /api/distill/rollback': {
+        // Undo source retirement for one distilled entry. Append-only: both
+        // the restores and the rollback are ledgered, so it is auditable.
+        const derivedId = String(body?.['derivedId'] ?? '')
+        if (derivedId === '') return bad(400, 'derivedId is required (the distilled knowledge id)')
+        return withWriteLock(state.hubRoot, () => {
+          const result = rollbackDistill(state.hubRoot, derivedId, {
+            deprecateDerived: body?.['deprecateDerived'] === true,
+            ...(typeof body?.['reason'] === 'string' && body['reason'] !== '' ? { reason: body['reason'] } : {}),
+          })
+          state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+          state.metrics = emptyMetrics(state.index)
+          return ok({ ok: true, ...result })
+        })
       }
       case 'GET /api/inbox': {
         // ADR-0021: large-team triage — group by domain so each domain's
@@ -490,7 +566,12 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
     const entryMatch = /^\/api\/entries\/([A-Za-z0-9-]+)$/.exec(path)
     if (entryMatch !== null && method === 'GET') {
       const entry = getEntry(state.hubRoot, entryMatch[1] ?? '')
-      return ok({ frontmatter: entry.frontmatter, body: entry.body, path: entry.path })
+      return ok({
+        frontmatter: entry.frontmatter,
+        body: entry.body,
+        path: entry.path,
+        derivedFrom: resolveSources(state.hubRoot, idList(entry.frontmatter.extra['derived_from'])),
+      })
     }
     const deprecateMatch = /^\/api\/entries\/([A-Za-z0-9-]+)\/deprecate$/.exec(path)
     if (deprecateMatch !== null && method === 'POST') {
@@ -585,13 +666,37 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
   }
   const note = typeof body?.['note'] === 'string' ? body['note'] : undefined
   const override = body?.['override'] === true
+  // ADR-0031 follow-up: approval retires the L1 sources by default; the panel
+  // sends false when the reviewer unchecks the box.
+  const retireSources = body?.['retireSources'] !== false
   return withWriteLock(state.hubRoot, () => {
-    const results: Array<{ proposalId: string; knowledgeId?: string; version?: number; superseded?: string; git?: { committed: boolean; detail?: string }; error?: string }> = []
+    const results: Array<{
+      proposalId: string
+      knowledgeId?: string
+      version?: number
+      superseded?: string
+      derivedFrom?: string[]
+      retiredSources?: string[]
+      retireSkipped?: Array<{ id: string; status: string }>
+      retireErrors?: Array<{ id: string; error: string }>
+      git?: { committed: boolean; detail?: string }
+      error?: string
+    }> = []
     let firstError: HubError | null = null
     for (const id of ids) {
       try {
-        const committed = commitOne(state.hubRoot, id, note, override)
-        results.push({ proposalId: id, knowledgeId: committed.knowledgeId, version: committed.version, ...(committed.superseded !== undefined ? { superseded: committed.superseded } : {}), git: committed.git })
+        const committed = commitOne(state.hubRoot, id, note, override, retireSources)
+        results.push({
+          proposalId: id,
+          knowledgeId: committed.knowledgeId,
+          version: committed.version,
+          ...(committed.superseded !== undefined ? { superseded: committed.superseded } : {}),
+          ...(committed.derivedFrom !== undefined ? { derivedFrom: committed.derivedFrom } : {}),
+          ...(committed.retiredSources !== undefined ? { retiredSources: committed.retiredSources } : {}),
+          ...(committed.retireSkipped !== undefined ? { retireSkipped: committed.retireSkipped } : {}),
+          ...(committed.retireErrors !== undefined ? { retireErrors: committed.retireErrors } : {}),
+          git: committed.git,
+        })
       } catch (error) {
         if (error instanceof HubError && firstError === null) firstError = error
         results.push({ proposalId: id, error: error instanceof Error ? error.message : String(error) })

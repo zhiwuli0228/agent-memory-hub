@@ -465,7 +465,7 @@ function MemoryPane({ navCount }) {
   const openEntry = async (id) => {
     const r = await j('/api/entries/' + encodeURIComponent(id));
     if (!r.ok) { toast('打开失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
-    setDetail({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', path: r.data.path ?? '' });
+    setDetail({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', path: r.data.path ?? '', derivedFrom: r.data.derivedFrom ?? [] });
     setEditing(false);
   };
   const startEdit = () => { setSummary(detail.frontmatter.summary ?? ''); setBody(detail.body); setEditing(true); setReason(''); };
@@ -490,6 +490,18 @@ function MemoryPane({ navCount }) {
     const r = await j('/api/entries/' + encodeURIComponent(detail.id) + '/restore', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason }) });
     if (!r.ok) { toast('恢复失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('已恢复 ' + detail.id + ' → 已审核', 'ok');
+    refresh();
+    openEntry(detail.id);
+  };
+  const rollbackSources = async (deprecateDerived) => {
+    if (deprecateDerived && !window.confirm('回退并废弃 ' + detail.id + '？来源会恢复为已审核，本蒸馏条目会标记废弃。')) return;
+    const r = await j('/api/distill/rollback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ derivedId: detail.id, deprecateDerived: !!deprecateDerived, reason: reason.trim() || ('rollback via panel: ' + detail.id) }),
+    });
+    if (!r.ok) { toast('回退失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast(`已恢复 ${(r.data?.restored ?? []).length} 条来源` + (r.data?.derivedDeprecated ? '，并废弃了蒸馏条目' : ''), 'ok');
     refresh();
     openEntry(detail.id);
   };
@@ -653,6 +665,17 @@ function MemoryPane({ navCount }) {
               ${(detail.frontmatter.tags ?? []).map((t) => html`<span className="pill" key=${t}>#${t}</span>`)}
             </div>
             <div className="path">path: ${detail.path}</div>
+            ${detail.derivedFrom?.length ? html`
+              <div className="evidence" style=${{ display: 'block', margin: '10px 0' }}>
+                <div><b>被蒸馏来源（${detail.derivedFrom.length}）</b> —— 批准时已软废弃；可随时恢复：</div>
+                ${detail.derivedFrom.map((s) => html`<div className="summary" key=${s.id}>
+                  ${s.id} ${s.title}（${s.status}${s.version ? ' · v' + s.version : ''}）
+                </div>`)}
+                <div className="row" style=${{ marginTop: 8 }}>
+                  <button onClick=${() => rollbackSources(false)}>恢复全部来源</button>
+                  <button className="danger" onClick=${() => rollbackSources(true)}>回退并废弃本条目</button>
+                </div>
+              </div>` : null}
             <pre>${detail.body}</pre>
             <label>废弃 / 删除原因（必填）</label>
             <input type="text" value=${reason} onChange=${(e) => setReason(e.target.value)} placeholder="填写后操作" />
@@ -1033,6 +1056,7 @@ function DistillReviewPane({ navCount }) {
   const [expanded, setExpanded] = useState(() => new Set());
   const [sampleMode, setSampleMode] = useState(null); // batch runId awaiting 抽样复核
   const [reason, setReason] = useState('');
+  const [retireSources, setRetireSources] = useState(true);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1068,9 +1092,10 @@ function DistillReviewPane({ navCount }) {
 
   const approveIds = async (ids, label) => {
     if (ids.length === 0) { toast('请先勾选要批准的条目', 'err'); return; }
-    const r = await j('/api/inbox/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }) });
+    const r = await j('/api/inbox/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids, retireSources }) });
     if (!r.ok) { toast('批准失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
-    toast('已批准' + label + ' ' + ids.length + ' 条', 'ok');
+    const retired = (r.data?.results ?? []).reduce((n, row) => n + (row.retiredSources?.length ?? 0), 0);
+    toast('已批准' + label + ' ' + ids.length + ' 条' + (retired > 0 ? `，同步废弃 ${retired} 条被蒸馏来源` : ''), 'ok');
     setSelected(new Set());
     setSampleMode(null);
     load();
@@ -1110,6 +1135,10 @@ function DistillReviewPane({ navCount }) {
 
       <div className="batchbar">
         <span className="selinfo">已选 <b>${selected.size}</b> 条${selected.size > 0 && [...selected].some((id) => highRisk.includes(id)) ? ' · 含高风险项，请逐条确认' : ''}</span>
+        <label style=${{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-dim)', cursor: 'pointer' }}>
+          <input type="checkbox" checked=${retireSources} onChange=${(e) => setRetireSources(e.target.checked)} />
+          批准时同步废弃被蒸馏来源
+        </label>
         <button className="primary" onClick=${() => approveIds([...selected], '选中')} disabled=${selected.size === 0}>批准选中 ${selected.size} 条</button>
         <button className="danger" onClick=${() => rejectIds([...selected])} disabled=${selected.size === 0}>拒绝选中 ${selected.size} 条</button>
         <input type="text" value=${reason} placeholder="拒绝原因（写入账本，可选）"
@@ -1132,7 +1161,7 @@ function DistillReviewPane({ navCount }) {
               <span className="bcmeta">
                 ${run ? fmtTime(run.startedAt) + ' · 耗时 ' + Math.round((run.durationMs ?? 0) / 1000) + 's · ' + (run.promptVersion ?? '') : '（无运行记录）'}
               </span>
-              <span className="bccount">高 ${risk.length} · 低 ${safe.length}</span>
+              <span className="bccount">来源 ${items.reduce((n, i) => n + (i.derivedFrom?.length ?? 0), 0)} · 高 ${risk.length} · 低 ${safe.length}</span>
             </div>
 
             ${isOpen ? html`
@@ -1152,6 +1181,9 @@ function DistillReviewPane({ navCount }) {
                         </div>
                         ${it.summary ? html`<div className="summary">${it.summary}</div>` : null}
                         ${it.sourceRefs ? html`<div className="evidence">证据：${it.sourceRefs}</div>` : html`<div className="evidence warn">⚠ 无证据引用</div>`}
+                        ${it.derivedFrom?.length ? html`<div className="evidence">
+                          被蒸馏来源：${it.derivedFrom.map((s) => html`<span className=${'pill ' + (s.status === 'accepted' ? '' : 'domain')} key=${s.id} title=${s.summary ?? ''}>${s.id} ${s.title}（${s.status}）</span>`)}
+                        </div>` : null}
                       </div>
                     </div>
                   </div>`)}
@@ -1185,6 +1217,9 @@ function DistillReviewPane({ navCount }) {
                         </div>
                         ${it.summary ? html`<div className="summary">${it.summary}</div>` : null}
                         ${it.sourceRefs ? html`<div className="evidence">证据：${it.sourceRefs}</div>` : html`<div className="evidence warn">⚠ 无证据引用</div>`}
+                        ${it.derivedFrom?.length ? html`<div className="evidence">
+                          被蒸馏来源：${it.derivedFrom.map((s) => html`<span className=${'pill ' + (s.status === 'accepted' ? '' : 'domain')} key=${s.id} title=${s.summary ?? ''}>${s.id} ${s.title}（${s.status}）</span>`)}
+                        </div>` : null}
                       </div>
                     </div>
                   </div>`)}

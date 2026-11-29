@@ -143,10 +143,17 @@ memory_propose({
   sourceRefs: ["note: <原文片段 ≤200 字>"],  // 至少 config.thresholds.minEvidenceRefs 条
   origin: "distill",       // ★ 必填
   originId: "<RUN_ID>",    // ★ 必填
+  distilledFrom: ["KNO-xxxxxx", "..."],  // 被蒸馏的 L1 条目（可选，但强烈建议）
   // destination=domain 时：
   team: "<domainId>"
 })
 ```
+
+`distilledFrom` 是「这条 L2 吸收了哪些 L1」的机器可读来源：审核面板会列出这些条目的
+标题/状态；批准时默认把它们**软废弃**（status=deprecated，文件保留，可回退），并在
+账本写 `knowledge.retired_by_distill` 链接。审核者可以取消「批准时同步废弃来源」；
+回退用面板条目详情的「恢复全部来源」或 `memhub distill rollback --derived <KNO>`。
+只把真正被合并进结论的条目录入 `distilledFrom`，不要把无关条目塞进来。
 
 CLI 等价（`--input` 文件可以是单个对象、数组或 `{"proposals":[...]}`）：
 
@@ -158,7 +165,8 @@ CLI 等价（`--input` 文件可以是单个对象、数组或 `{"proposals":[..
   "body": "...",
   "sourceRefs": ["note: <原文片段 ≤200 字>"],
   "origin": "distill",
-  "originId": "RUN-xxxx"
+  "originId": "RUN-xxxx",
+  "distilledFrom": ["KNO-xxxxxx"]
 }]
 ```
 
@@ -196,6 +204,7 @@ CLI 等价：`memhub distill run start --run-id ID`、`memhub distill run finish
 
 ```
 本轮蒸馏：扫描 N 个事件 → 产出 M 条提案（逐条审批 K 条）
+来源：D 条 L1 被标记为 distilledFrom（批准后默认退役，可回退）
 人工审核入口：面板「蒸馏审核」批次 <RUN_ID>
 证据示例：<一条提案的引文>
 ```

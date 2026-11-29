@@ -34,6 +34,7 @@ import {
   portableDistillPrompt,
   readDistillConfig,
   readRun,
+  rollbackDistill,
   startRunRecord,
   writeDistillConfig,
   writeRun,
@@ -81,6 +82,11 @@ interface CliArgs {
   set?: string
   /** propose: JSON file with one proposal or an array of them */
   input?: string
+  /** approve: keep distilled sources accepted (default: retire them) */
+  retireSources?: boolean
+  /** distill rollback: derived entry id + optionally deprecate it */
+  derived?: string
+  deprecateDerived?: boolean
 }
 
 /** Recursive directory collector (titleCache mtime bump after pull). */
@@ -300,6 +306,16 @@ function parseArgs(argv: string[]): CliArgs {
         args.input = argv[i + 1]
         i += 1
         break
+      case '--no-retire-sources':
+        args.retireSources = false
+        break
+      case '--derived':
+        args.derived = argv[i + 1]
+        i += 1
+        break
+      case '--deprecate-derived':
+        args.deprecateDerived = true
+        break
       default:
         args._.push(arg)
     }
@@ -508,7 +524,15 @@ export function main(argv: string[]): number {
         const state = createState(root, args.workspace)
         const acquired = acquireLock(root)
         if (!acquired.ok) throw new HubError(ErrorCode.E_READONLY, 'another writer holds the lease', { holder: acquired.holder })
-        const approved: Array<{ knowledgeId: string; version: number; path: string; git: string | null; proposalId: string }> = []
+        const approved: Array<{
+          knowledgeId: string
+          version: number
+          path: string
+          git: string | null
+          proposalId: string
+          derivedFrom?: string[]
+          retiredSources?: string[]
+        }> = []
         const failed: Array<{ proposalId: string; error: string; hint?: string }> = []
         try {
           assertFencing(root, acquired.lock?.token ?? '')
@@ -527,7 +551,12 @@ export function main(argv: string[]): number {
               // bumps the target's version instead of tripping the dedup guard.
               // D06: a revision based on a stale version is isolated as a
               // dispute (nothing written) unless --override is given.
-              const committed = commitProposal(root, proposal, { readSequences, writeSequences, appendLedger: humanLedger }, { channel: 'cli-human', note: args.note, override: args.override })
+              const committed = commitProposal(root, proposal, { readSequences, writeSequences, appendLedger: humanLedger }, {
+                channel: 'cli-human',
+                note: args.note,
+                override: args.override,
+                ...(args.retireSources === false ? { retireSources: false } : {}),
+              })
               if ('disputed' in committed && committed.disputed) {
                 failed.push({ proposalId, error: committed.reason, hint: committed.hint })
                 continue
@@ -535,7 +564,15 @@ export function main(argv: string[]): number {
               // Keep the inbox honest: a committed proposal must leave the
               // pending queue (the serve-panel approve path does this too).
               const gitCommit = autoCommit(root, `approve: ${committed.knowledgeId}@v${committed.version} ${proposal.frontmatter.title}`)
-              approved.push({ proposalId, knowledgeId: committed.knowledgeId, version: committed.version, path: committed.path, git: gitCommit.committed ? `committed${gitCommit.detail ? ': ' + gitCommit.detail : ''}` : 'skipped (not a git repo)' })
+              approved.push({
+                proposalId,
+                knowledgeId: committed.knowledgeId,
+                version: committed.version,
+                path: committed.path,
+                git: gitCommit.committed ? `committed${gitCommit.detail ? ': ' + gitCommit.detail : ''}` : 'skipped (not a git repo)',
+                ...(committed.derivedFrom !== undefined ? { derivedFrom: committed.derivedFrom } : {}),
+                ...(committed.retiredSources !== undefined ? { retiredSources: committed.retiredSources } : {}),
+              })
             } catch (error) {
               failed.push({ proposalId, error: error instanceof Error ? error.message : String(error) })
             }
@@ -593,6 +630,9 @@ export function main(argv: string[]): number {
               const sourceRefs = Array.isArray(item['sourceRefs']) ? (item['sourceRefs'] as unknown[]).map(String) : []
               const tags = Array.isArray(item['tags']) ? (item['tags'] as unknown[]).map(String) : []
               const supersedes = Array.isArray(item['supersedes']) ? (item['supersedes'] as unknown[]).map(String) : []
+              const distilledFrom = Array.isArray(item['distilledFrom'])
+                ? (item['distilledFrom'] as unknown[]).map(String).map((id) => id.trim()).filter((id) => id !== '')
+                : []
               const team = typeof item['team'] === 'string' && item['team'] !== '' ? item['team'] : (args.team ?? '')
               const isPrivate = item['private'] === true
               if (isPrivate) {
@@ -618,6 +658,7 @@ export function main(argv: string[]): number {
                 body,
                 sourceRefs,
                 ...(supersedes.length > 0 ? { supersedes } : {}),
+                ...(distilledFrom.length > 0 ? { distilledFrom } : {}),
                 ...(origin !== undefined ? { origin } : {}),
                 ...(originId !== undefined ? { originId } : {}),
                 actor: 'model',
@@ -813,6 +854,18 @@ export function main(argv: string[]): number {
           out({ total: items.length, batches }, true)
           return 0
         }
+        if (sub === 'rollback') {
+          const derivedId = (args.derived ?? args._[2] ?? '').trim()
+          if (derivedId === '') {
+            throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub distill rollback --derived <KNO-id> [--deprecate-derived] [--reason text]')
+          }
+          const result = rollbackDistill(root, derivedId, {
+            deprecateDerived: args.deprecateDerived === true,
+            ...(args.note !== undefined ? { reason: args.note } : {}),
+          })
+          out(result, true)
+          return 0
+        }
         if (sub === 'run') {
           const action = args._[2]
           const runId = args.runId ?? ''
@@ -860,7 +913,7 @@ export function main(argv: string[]): number {
         }
         throw new HubError(
           ErrorCode.E_VALIDATION,
-          'usage: memhub distill <status|due|config|prompt|run|queue>\n  status: config + next trigger + due + last run + queue depth\n  due:    exit 0 when a run is due\n  config: print (or --set <json> patch) the schedule\n  prompt: self-contained prompt for a non-DSH scheduler\n  run:    start|finish|fail|list — give each extraction a run identity\n  queue:  distill-origin proposals grouped by run (the second review queue)',
+          'usage: memhub distill <status|due|config|prompt|run|queue|rollback>\n  status: config + next trigger + due + last run + queue depth\n  due:    exit 0 when a run is due\n  config: print (or --set <json> patch) the schedule\n  prompt: self-contained prompt for a non-DSH scheduler\n  run:    start|finish|fail|list — give each extraction a run identity\n  queue:  distill-origin proposals grouped by run (the second review queue)\n  rollback: restore L1 sources retired by a distilled entry',
         )
       }
       case 'sync': {
@@ -1589,13 +1642,16 @@ function printHelp(): void {
   memhub inbox approve <id> [ids...]  approve one or several in one line (fast
                                       review); committed entries leave the queue
   memhub inbox reject <id> [ids...]   reject without landing [--note text]
-  memhub inbox approve <PRO-id>       human approval -> knowledge (ledgered)
+  memhub inbox approve <PRO-id>       human approval -> knowledge (ledgered);
+                                      distilled sources retired unless
+                                      --no-retire-sources is passed
   memhub inbox reject <PRO-id>        reject with optional --note
   memhub propose --input <json>       create PENDING candidates from a JSON file
                                       (one object / array / {"proposals":[...]}).
                                       NEVER lands in knowledge/; the portable
                                       channel for platforms without MCP.
-                                      origin="distill" requires originId.
+                                      origin="distill" requires originId;
+                                      distilledFrom: [ids] records L1 sources.
   memhub validate                     extraction validation over knowledge/ + pending/
                                       (exit 1 on errors — usable as CI gate)
   memhub extract material [--since]   extraction material since the watermark (JSON for
@@ -1626,6 +1682,9 @@ function printHelp(): void {
   memhub distill prompt               print a self-contained task prompt for a
                                       NON-DSH scheduler (multica / cron / CI):
                                       MCP + CLI channels, config baked in
+  memhub distill rollback --derived <KNO-id> [--deprecate-derived]
+                                      restore the L1 sources retired by a
+                                      distilled entry (optionally deprecate it)
   memhub hub <push|pull> --remote <central-serve-url> [--since iso]
                                       ADR-0012 hub-to-hub sync: push local approved entries
                                       as central proposals (central inbox = review gate);

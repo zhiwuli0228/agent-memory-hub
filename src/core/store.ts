@@ -33,6 +33,12 @@ export interface SaveKnowledgeInput {
   expiresAt?: string
   sourceRefs?: string[]
   actor?: string
+  /**
+   * Extra frontmatter keys to write (e.g. `derived_from` for a distilled
+   * entry). Used only by new/updated knowledge, never to overwrite contract
+   * keys; existing extras are preserved.
+   */
+  extra?: Record<string, string>
 }
 
 export interface KnowledgeEntry {
@@ -269,7 +275,10 @@ export function commitKnowledge(
       created: ts,
       updated: ts,
       last_verified: ts,
-      extra: input.expiresAt !== undefined ? { expires_at: input.expiresAt } : {},
+      extra: {
+        ...(input.expiresAt !== undefined ? { expires_at: input.expiresAt } : {}),
+        ...(input.extra ?? {}),
+      },
     }
     // ADR-0023 three-tier federation + ADR-0024 rev 3 tiered layout:
     // private → knowledge-private/ (gitignored); shared → department/ or
@@ -308,7 +317,10 @@ export function commitKnowledge(
       created: ts,
       updated: ts,
       last_verified: ts,
-      extra: input.expiresAt !== undefined ? { expires_at: input.expiresAt } : {},
+      extra: {
+        ...(input.expiresAt !== undefined ? { expires_at: input.expiresAt } : {}),
+        ...(input.extra ?? {}),
+      },
     }
     const path = knowledgePath(root, input.type, input.id, input.scope)
     atomicWrite(path, renderKnowledgeMarkdown(fm, input.body))
@@ -336,7 +348,11 @@ export function commitKnowledge(
     tags: input.tags ?? prevFm.tags,
     updated: ts,
     last_verified: ts,
-    extra: input.expiresAt !== undefined ? { ...prevFm.extra, expires_at: input.expiresAt } : prevFm.extra,
+    extra: {
+      ...prevFm.extra,
+      ...(input.expiresAt !== undefined ? { expires_at: input.expiresAt } : {}),
+      ...(input.extra ?? {}),
+    },
   }
   atomicWrite(previous.path, renderKnowledgeMarkdown(fm, input.body))
   helpers.appendLedger(root, {
@@ -378,7 +394,7 @@ export function commitProposal(
     writeSequences: (root: string, seq: Record<string, number>) => void
     appendLedger: (root: string, record: LedgerRecord) => void
   },
-  opts?: { channel?: string; note?: string; override?: boolean },
+  opts?: { channel?: string; note?: string; override?: boolean; retireSources?: boolean },
 ): CommitProposalResult {
   const rawOriginId = proposal.frontmatter.extra['origin_id']
   const originId = typeof rawOriginId === 'string' && rawOriginId !== '' && rawOriginId !== '[]' ? rawOriginId : undefined
@@ -388,6 +404,20 @@ export function commitProposal(
       ? rawSupersedes.split(/\s+/)[0]
       : undefined
   const rawBase = proposal.frontmatter.extra['supersedes_base']
+  // ADR-0031 collision: for `origin: "distill"`, `origin_id` is the RUN batch
+  // id, NOT a cross-hub entry id. Only non-distill origins may use it as the
+  // upsert target; otherwise approving a distill proposal would create a
+  // knowledge entry with id RUN-xxxx instead of KNO-xxxx.
+  const distillOrigin = proposal.frontmatter.extra['origin'] === 'distill'
+  const effectiveOriginId = distillOrigin ? undefined : originId
+  const rawDistilled = proposal.frontmatter.extra['distilled_from']
+  const distilledFrom = (typeof rawDistilled === 'string'
+    ? rawDistilled.split(/\s+/)
+    : Array.isArray(rawDistilled)
+      ? rawDistilled.map(String)
+      : [])
+    .map((id) => id.trim())
+    .filter((id) => id !== '')
   // The frontmatter parser re-types bare numbers, so accept number or numeric string.
   const baseVersion =
     typeof rawBase === 'number' && Number.isFinite(rawBase)
@@ -395,9 +425,9 @@ export function commitProposal(
       : typeof rawBase === 'string' && rawBase !== '' && Number.isFinite(Number(rawBase))
         ? Number(rawBase)
         : undefined
-  const targetId = originId ?? supersedesTarget
+  const targetId = effectiveOriginId ?? supersedesTarget
   let targetExists = false
-  if (targetId !== undefined && originId === undefined) {
+  if (targetId !== undefined && effectiveOriginId === undefined) {
     try {
       getEntry(root, targetId)
       targetExists = true
@@ -405,11 +435,11 @@ export function commitProposal(
       targetExists = false
     }
   }
-  const superseding = targetId !== undefined && (originId !== undefined || targetExists)
+  const superseding = targetId !== undefined && (effectiveOriginId !== undefined || targetExists)
   // D06: concurrent-divergence gate. Only local supersedes revisions (not
   // cross-hub origin upserts — those follow the central hub's own review) and
   // only when the base version is known (proposed against an existing target).
-  if (superseding && originId === undefined && supersedesTarget !== undefined && baseVersion !== undefined) {
+  if (superseding && effectiveOriginId === undefined && supersedesTarget !== undefined && baseVersion !== undefined) {
     const currentVersion = getEntry(root, supersedesTarget).frontmatter.version
     if (currentVersion > baseVersion && opts?.override !== true) {
       helpers.appendLedger(root, {
@@ -453,6 +483,7 @@ export function commitProposal(
       tags: proposal.frontmatter.tags,
       body: splitFrontmatter(readFileSync(proposal.path, 'utf8'))?.body ?? '',
       actor: opts?.channel ?? 'human',
+      ...(distilledFrom.length > 0 ? { extra: { derived_from: distilledFrom.join(' ') } } : {}),
     },
     helpers,
   )
@@ -470,7 +501,60 @@ export function commitProposal(
     ...(opts?.note !== undefined ? { note: opts.note } : {}),
     at: new Date().toISOString(),
   })
-  return { knowledgeId: committed.id, version: committed.version, path: committed.path, ...(superseding ? { superseded: targetId } : {}) }
+  // ADR-0031 follow-up: a distilled entry retires its sources so the L1
+  // originals stop competing in retrieval. `retireSources: false` keeps them
+  // accepted; rollback can always restore from the ledger link.
+  const retired = distilledFrom.length > 0 && opts?.retireSources !== false
+    ? retireDistilledSources(root, committed.id, distilledFrom.filter((id) => id !== targetId), helpers, opts?.channel)
+    : { retired: [] as string[], skipped: [] as Array<{ id: string; status: string }>, errors: [] as Array<{ id: string; error: string }> }
+  return {
+    knowledgeId: committed.id,
+    version: committed.version,
+    path: committed.path,
+    ...(superseding ? { superseded: targetId } : {}),
+    ...(distilledFrom.length > 0 ? { derivedFrom: distilledFrom } : {}),
+    ...(retired.retired.length > 0 ? { retiredSources: retired.retired } : {}),
+    ...(retired.skipped.length > 0 ? { retireSkipped: retired.skipped } : {}),
+    ...(retired.errors.length > 0 ? { retireErrors: retired.errors } : {}),
+  }
+}
+
+/**
+ * Soft-retire the accepted L1 entries a distilled entry absorbed. Never
+ * throws for one bad id: the approval already committed, so partial failures
+ * are reported and auditable instead of rolling the whole batch back.
+ */
+export function retireDistilledSources(
+  root: string,
+  derivedId: string,
+  sourceIds: string[],
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+  channel?: string,
+): { retired: string[]; skipped: Array<{ id: string; status: string }>; errors: Array<{ id: string; error: string }> } {
+  const retired: string[] = []
+  const skipped: Array<{ id: string; status: string }> = []
+  const errors: Array<{ id: string; error: string }> = []
+  for (const id of [...new Set(sourceIds)]) {
+    try {
+      const entry = getEntry(root, id)
+      if (entry.frontmatter.status !== 'accepted') {
+        skipped.push({ id, status: entry.frontmatter.status })
+        continue
+      }
+      deprecateEntry(root, id, `distilled into ${derivedId}`, { appendLedger: helpers.appendLedger })
+      helpers.appendLedger(root, {
+        type: 'knowledge.retired_by_distill',
+        id,
+        distilledInto: derivedId,
+        ...(channel !== undefined ? { channel } : {}),
+        at: new Date().toISOString(),
+      })
+      retired.push(id)
+    } catch (error) {
+      errors.push({ id, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return { retired, skipped, errors }
 }
 
 export type CommitProposalResult =
@@ -483,7 +567,19 @@ export type CommitProposalResult =
       reason: string
       hint: string
     }
-  | { disputed?: false; knowledgeId: string; version: number; path: string; superseded?: string }
+  | {
+      disputed?: false
+      knowledgeId: string
+      version: number
+      path: string
+      superseded?: string
+      /** Source ids recorded as `derived_from` on the committed entry. */
+      derivedFrom?: string[]
+      /** Sources actually soft-retired by this approval. */
+      retiredSources?: string[]
+      retireSkipped?: Array<{ id: string; status: string }>
+      retireErrors?: Array<{ id: string; error: string }>
+    }
 
 /**
  * Surgically rewrite ONE frontmatter field, leaving every other byte alone.
@@ -585,7 +681,18 @@ export function hardDeleteEntry(
  * bumps that entry's version instead of creating a duplicate. */
 export function createProposal(
   root: string,
-  input: Omit<SaveKnowledgeInput, 'id'> & { sourceRefs: string[]; supersedes?: string[]; origin?: string; originId?: string },
+  input: Omit<SaveKnowledgeInput, 'id'> & {
+    sourceRefs: string[]
+    supersedes?: string[]
+    origin?: string
+    originId?: string
+    /**
+     * Accepted knowledge entries this proposal distills. Approval records
+     * `derived_from` on the new entry and (unless opted out) soft-retires
+     * these sources with a rollback ledger event.
+     */
+    distilledFrom?: string[]
+  },
   helpers: {
     nowIsoValue?: string
     readSequences: (root: string) => Record<string, number>
@@ -601,6 +708,14 @@ export function createProposal(
       ErrorCode.E_VALIDATION,
       'origin="distill" requires originId (RUN-xxxx) so the batch groups in the 蒸馏审核 queue',
     )
+  }
+  const distilledFrom = (input.distilledFrom ?? []).map((id) => id.trim()).filter((id) => id !== '')
+  for (const sourceId of distilledFrom) {
+    try {
+      getEntry(root, sourceId)
+    } catch {
+      throw new HubError(ErrorCode.E_VALIDATION, `distilledFrom references an unknown entry: ${sourceId}`, { sourceId })
+    }
   }
   const ts = helpers.nowIsoValue ?? nowIso()
   // Same collision guard as knowledge ids: pending proposals pulled or
@@ -636,6 +751,7 @@ export function createProposal(
       ...(supersedesBase !== undefined ? { supersedes_base: String(supersedesBase) } : {}),
       ...(input.origin !== undefined ? { origin: input.origin } : {}),
       ...(input.originId !== undefined ? { origin_id: input.originId } : {}),
+      ...(distilledFrom.length > 0 ? { distilled_from: distilledFrom.join(' ') } : {}),
     },
   }
   const path = join(pendingDir(root), `${proposalId}.md`)

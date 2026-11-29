@@ -136,6 +136,7 @@ export {
   portableDistillPrompt,
   readDistillConfig,
   readRun,
+  rollbackDistill,
   startRunRecord,
   writeDistillConfig,
   writeRun,
@@ -150,6 +151,8 @@ export type {
   DistillScope,
   DistillStatus,
   DistillThresholds,
+  RollbackDistillOptions,
+  RollbackDistillResult,
 } from './core/distill.js'
 
 // Shared `memory_distill` tool actions (MCP + DSH host): a scheduled session

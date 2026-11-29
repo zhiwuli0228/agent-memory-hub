@@ -92,6 +92,7 @@ memory_distill({ action: "finish", runId, counts: {...} })
 ```
 
 - `finish` 只在成功提交后调用：把水位推进到材料快照时间，失败可用 `fail`，水位不动、可安全重跑。
+- **来源与退役**：每条提案带 `distilledFrom: [KNO-...]` 列出被蒸馏的 L1；审核卡片直接显示这些条目的标题/状态。批准时默认把来源**软废弃**（文件保留、status=deprecated），并在账本写 `knowledge.retired_by_distill`，面板可取消勾选；回退用 `memhub distill rollback --derived <KNO>`（可加 `--deprecate-derived` 连 L2 一起废弃），或在条目详情点「恢复全部来源」。
 - 所有候选进「蒸馏审核」独立页签（按 run 批次分组，高风险类型强制逐条），**绝不自动入库**。
 - `autoPromote` 默认关闭；即使开启也只作用于低风险类型且带日配额/TTL（产品规则：审核后方可入库）。
 
@@ -170,6 +171,7 @@ memhub validate --root <checked-out-hub>
 | `memhub distill status/due` | 调度状态 / 是否该跑（退出码 0=该跑）|
 | `memhub distill run start/finish/fail` | 批次身份与收尾（finish 推进水位）|
 | `memhub distill queue` | 按 run 分组列出蒸馏待审 |
+| `memhub distill rollback --derived <KNO>` | 恢复某条 L2 退役的 L1 来源（可 `--deprecate-derived`）|
 | `memhub inbox approve <PRO>` | 人工批准（panel 通道更常用）|
 | `memhub validate` | 萃取验证闸门（本地 + CI）|
 | `memhub sync init --remote <url>` | 首次接线：本地 hub ↔ 团队 git 服务 |

@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWrite } from './atomic.js'
+import { ErrorCode, HubError } from './errors.js'
 import { readExtractState, writeExtractState } from './extract.js'
-import { listProposals } from './store.js'
+import { appendLedger, ledgerPath, readLedger } from './ledger.js'
+import { deprecateEntry, getEntry, listProposals, restoreEntry } from './store.js'
 
 /**
  * Scheduled distillation: configuration + run records (ADR-0031).
@@ -787,4 +789,89 @@ export function closeReviewedRuns(root: string): number {
     }
   }
   return closed
+}
+
+// ── provenance rollback: restore the L1 sources a distilled entry retired ──
+
+export interface RollbackDistillOptions {
+  /** Also deprecate the distilled entry itself (a full revert). */
+  deprecateDerived?: boolean
+  reason?: string
+}
+
+export interface RollbackDistillResult {
+  derivedId: string
+  derivedFrom: string[]
+  restored: string[]
+  skipped: Array<{ id: string; reason: string }>
+  derivedDeprecated: boolean
+}
+
+function distilledIds(value: unknown): string[] {
+  if (typeof value === 'string') return value.split(/\s+/).map((id) => id.trim()).filter((id) => id !== '')
+  if (Array.isArray(value)) return value.map(String).map((id) => id.trim()).filter((id) => id !== '')
+  return []
+}
+
+/**
+ * Undo the source retirement performed by approving a distilled entry.
+ *
+ * Only sources linked by a `knowledge.retired_by_distill` ledger event for
+ * THIS derived id are restored — a source that was already deprecated for
+ * another reason is left alone. The operation is append-only: restores and
+ * the rollback itself are both ledgered, so it can be audited/replayed and
+ * repeated safely (already-accepted sources are skipped).
+ */
+export function rollbackDistill(
+  root: string,
+  derivedId: string,
+  options: RollbackDistillOptions = {},
+): RollbackDistillResult {
+  const derived = getEntry(root, derivedId)
+  const ids = distilledIds(derived.frontmatter.extra['derived_from'])
+  if (ids.length === 0) {
+    throw new HubError(ErrorCode.E_VALIDATION, `entry ${derivedId} has no derived_from sources to roll back`, { derivedId })
+  }
+  const ledger = readLedger(ledgerPath(root)) as Array<Record<string, unknown>>
+  const retiredByThis = new Set(
+    ledger
+      .filter((record) => record['type'] === 'knowledge.retired_by_distill' && record['distilledInto'] === derivedId && typeof record['id'] === 'string')
+      .map((record) => record['id'] as string),
+  )
+  const restored: string[] = []
+  const skipped: Array<{ id: string; reason: string }> = []
+  const append = (_root: string, record: Parameters<typeof appendLedger>[1]): void => {
+    appendLedger(ledgerPath(root), record)
+  }
+  for (const id of ids) {
+    if (!retiredByThis.has(id)) {
+      skipped.push({ id, reason: 'was not retired by this distilled entry (no ledger link)' })
+      continue
+    }
+    try {
+      const entry = getEntry(root, id)
+      if (entry.frontmatter.status !== 'deprecated') {
+        skipped.push({ id, reason: `current status is ${entry.frontmatter.status}` })
+        continue
+      }
+      restoreEntry(root, id, options.reason ?? `rollback distill: ${derivedId}`, { appendLedger: append })
+      restored.push(id)
+    } catch (error) {
+      skipped.push({ id, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  let derivedDeprecated = false
+  if (options.deprecateDerived === true) {
+    deprecateEntry(root, derivedId, options.reason ?? `rolled back distill (sources restored)`, { appendLedger: append })
+    derivedDeprecated = true
+  }
+  append(root, {
+    type: 'knowledge.distill.rolled_back',
+    derivedId,
+    restored,
+    skipped: skipped.map((s) => s.id),
+    deprecateDerived: derivedDeprecated,
+    at: new Date().toISOString(),
+  })
+  return { derivedId, derivedFrom: ids, restored, skipped, derivedDeprecated }
 }

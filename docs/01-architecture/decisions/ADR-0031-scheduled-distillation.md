@@ -117,3 +117,26 @@ DSH 宿主在运行时注册（构建时从同一份 SKILL.md 内嵌，单一事
 - **hub 自己起 Node 定时器**：跨宿主可用但要常驻进程，且绕过宿主会话/审批边界，弃。
 - **每次自动 commit**：违反"人批准才进 knowledge/"，弃。
 - **把模型写进 hub 并直连 LLM**：破坏零网络与文件原生，且各宿主 key 不归 hub 管，弃。
+
+## 8. 来源追溯与来源退役（2026-11-29 追加）
+
+**问题**：审核者只看到 `sourceRefs`（文件/引文），看不到这条 L2 到底吸收了哪些
+L1；批准后 L1 仍留在知识库里与 L2 竞争检索，形成"蒸馏了但没减负"。
+
+**决策**：
+
+- **提案**：`distilled_from: [KNO-...]` 记录被蒸馏的 L1（`memory_propose` /
+  `memhub propose --input` 的 `distilledFrom` 字段）；核心层校验 id 存在。
+- **展示**：`GET /api/distill/queue` 与 `GET /api/entries/:id` 把 id 解析成
+  `{id,title,type,status,version,summary}`；审核卡片与条目详情并排显示来源状态。
+- **批准退役**：`commitProposal` 把 `derived_from` 写到新条目，并默认把仍为
+  `accepted` 的来源软废弃（`status=deprecated`，不删文件），账本写
+  `knowledge.retired_by_distill`（含 `distilledInto`），供回退精确定位。
+  面板可取消「批准时同步废弃来源」；CLI 用 `--no-retire-sources`。
+- **回退**：`rollbackDistill` 只恢复由该 L2 的 ledger 链接退役的来源（不碰别的原因
+  废弃的条目）；默认保留 L2，可 `--deprecate-derived` 连 L2 一起废弃。面板条目
+  详情提供「恢复全部来源」「回退并废弃本条目」，API 为 `POST /api/distill/rollback`。
+- **幂等**：已恢复的来源再次回退会被跳过；所有动作 append-only 记账，可审计。
+
+**后果**：蒸馏审核从"看一段引文猜来源"变成"看明确的 L1 清单"；批准即减负，
+回退可精确恢复；不改变"人批准才入库"的不变量。

@@ -53,6 +53,11 @@
       "items": { "type": "string", "pattern": "^KNO-[0-9]{6}$" },
       "description": "Existing entry ids this proposal revises; approval bumps their version instead of forking a twin."
     },
+    "distilledFrom": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^KNO-[0-9]{6}$" },
+      "description": "Accepted L1 entry ids this proposal distills. Approval records derived_from on the new entry and soft-retires these sources (deprecated, not deleted) with a ledger link for rollback."
+    },
     "expires_at": {
       "type": "string",
       "format": "date-time",
