@@ -59,8 +59,34 @@ function nonEmptyDirectory(path: string): boolean {
 }
 
 /**
+ * Turn a raw Windows filesystem refusal into something the person can act on.
+ * `EPERM`/`EACCES`/`EBUSY` on a directory almost always means "another program
+ * holds it" (an Explorer window, a terminal whose current folder it is), not a
+ * missing permission — the raw `EPERM: operation not permitted` text reads as
+ * "no permission" and sends people to check their disk permissions for nothing.
+ */
+function describeFsFailure(error: unknown, to: string, hint: string): HubError | unknown {
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+    return new HubError(
+      ErrorCode.E_VALIDATION,
+      `${hint} ${to} (${code}). If that folder is open in Explorer, opened in an editor, `
+        + 'or is a terminal\'s current directory, close it and retry — otherwise migrate to a path that does not exist yet.',
+      { to, code },
+    )
+  }
+  return error
+}
+
+/**
  * Copy a hub to `to`, verify the copy, ledger the migration in the new hub,
  * and optionally remove the source. Refuses to overwrite anything.
+ *
+ * A destination folder the person already created is supported: the verified
+ * copy is moved *into* the existing empty folder instead of deleting and
+ * replacing it. That is both what people expect ("I made the folder, now point
+ * the app at it") and the only flow that works on Windows while Explorer has
+ * that folder open — deleting or renaming over it fails with EPERM.
  */
 export function migrateHub(fromInput: string, toInput: string, options: MigrateHubOptions = {}): MigrateHubResult {
   const from = resolve(fromInput)
@@ -80,16 +106,40 @@ export function migrateHub(fromInput: string, toInput: string, options: MigrateH
     throw new HubError(ErrorCode.E_VALIDATION, `destination is not empty: ${to}`, { to })
   }
   mkdirSync(dirname(to), { recursive: true })
+  const destinationExists = existsSync(to)
   const staging = `${to}.migrating-${Date.now().toString(36)}`
   try {
-    cpSync(from, staging, { recursive: true, errorOnExist: false, force: false, preserveTimestamps: true })
+    try {
+      cpSync(from, staging, { recursive: true, errorOnExist: false, force: false, preserveTimestamps: true })
+    } catch (error) {
+      throw describeFsFailure(error, to, 'could not copy the hub into')
+    }
     if (!isHubInitialized(staging)) {
       throw new HubError(ErrorCode.E_VALIDATION, 'copy verification failed: hub.yaml/ledger missing in destination')
     }
     const entries = listEntries(staging).length
     const proposals = listProposals(staging).length
-    if (existsSync(to)) rmSync(to, { recursive: true, force: true })
-    renameSync(staging, to)
+    if (destinationExists) {
+      // Move the verified copy into the folder the person created. Entry-by-entry
+      // rename keeps the folder itself (and its ACLs) intact.
+      for (const name of readdirSync(staging)) {
+        try {
+          renameSync(join(staging, name), join(to, name))
+        } catch (error) {
+          throw describeFsFailure(error, to, 'could not move the verified copy into')
+        }
+      }
+      try { rmSync(staging, { recursive: true, force: true }) } catch { /* empty staging shell */ }
+      if (!isHubInitialized(to)) {
+        throw new HubError(ErrorCode.E_VALIDATION, `copy verification failed after moving into ${to}`)
+      }
+    } else {
+      try {
+        renameSync(staging, to)
+      } catch (error) {
+        throw describeFsFailure(error, to, 'could not rename the verified copy to')
+      }
+    }
     // A copied lease belongs to the old process; the new hub must start free.
     try { rmSync(join(to, LOCK_FILE), { force: true }) } catch { /* no lock copied */ }
     const result: MigrateHubResult = {

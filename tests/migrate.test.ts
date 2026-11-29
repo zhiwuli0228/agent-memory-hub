@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -54,6 +54,42 @@ describe('hub root migration', () => {
     writeFileSync(join(target, 'keep.txt'), 'x')
     expect(() => migrateHub(source, target)).toThrow(/not empty/)
     expect(() => migrateHub(source, source)).toThrow(/same directory/)
+  })
+
+  it('migrates into a destination folder the person already created', () => {
+    // Reported bug: "I created D:\memory, and it still says no permission to
+    // create". The old flow deleted the pre-created folder and renamed the
+    // staging copy over it — on Windows that fails with EPERM whenever the
+    // folder is open in Explorer or is a terminal's current directory, and the
+    // raw error read as a permission problem.
+    const source = hub()
+    commitKnowledge(source, {
+      type: 'knowledge', title: '已有目录迁移', summary: 's', scope: { level: 'global' }, tags: [], body: 'b',
+      sourceRefs: ['note: n'], actor: 'human',
+    }, helpers())
+    const parent = mkdtempSync(join(tmpdir(), 'amh-migrate-precreated-'))
+    const target = join(parent, 'memory')
+    mkdirSync(target)
+    const result = migrateHub(source, target)
+    expect(result.entries).toBe(1)
+    expect(existsSync(join(target, 'hub.yaml'))).toBe(true)
+    expect(existsSync(join(target, 'knowledge'))).toBe(true)
+    // The folder itself survives (its ACLs/owner belong to the person).
+    expect(existsSync(target)).toBe(true)
+    // No staging leftovers next to the destination, and the source stays put.
+    expect(readdirSync(parent).filter((name) => name.includes('.migrating-'))).toHaveLength(0)
+    expect(existsSync(join(source, 'hub.yaml'))).toBe(true)
+  })
+
+  it('a pre-created destination works for --move as well', () => {
+    const source = hub()
+    const parent = mkdtempSync(join(tmpdir(), 'amh-migrate-precreated-move-'))
+    const target = join(parent, 'moved')
+    mkdirSync(target)
+    const result = migrateHub(source, target, { move: true })
+    expect(result.mode).toBe('move')
+    expect(existsSync(join(target, 'hub.yaml'))).toBe(true)
+    expect(existsSync(join(source, 'hub.yaml'))).toBe(false)
   })
 
   it('--move removes the source only after verification', () => {
