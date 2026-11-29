@@ -159,8 +159,9 @@ L1；批准后 L1 仍留在知识库里与 L2 竞争检索，形成"蒸馏了但
 - **可逆**：`memhub inbox reopen <PRO>` / `POST /api/inbox/:id/reopen` 回到待审；
   `memhub inbox defer ... --until` 可带上复核时间；所有动作记账本
   `proposal.deferred` / `proposal.reopened`。
-- **入口**：面板新增「待确认」一级页签；即时收件箱与蒸馏审核卡片都有「待确认」按钮；
-  CLI `memhub inbox defer|reopen|list --deferred`。
+- **入口**：面板新增「待确认」一级页签；即时收件箱（普通待审批）与蒸馏审核卡片都有
+  单条「待确认」按钮，普通待审批的批量栏补齐「批量待确认 / 批量拒绝」（此前只有
+  批量批准）；CLI `memhub inbox defer|reopen|list --deferred`。
 
 **为什么不是 rejected**：rejected 是终态（文件移除，只留账本），deferred 是暂存
 （文件保留，后续可再审）。**为什么不是 approved**：deferred 没有经过证据/质量闸门，

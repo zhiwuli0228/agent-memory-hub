@@ -446,6 +446,28 @@ function MemoryPane({ navCount }) {
     else toast('已标记为待确认 ' + id, 'ok');
     refresh();
   };
+  const deferSelected = async () => {
+    if (selected.size === 0) return;
+    const reason = window.prompt('把这批提案标记为「待确认」的原因（只作蒸馏参考，不进入核心知识）：', '待确认');
+    if (reason === null) return;
+    const r = await j('/api/inbox/defer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: [...selected], reason }) });
+    if (!r.ok) { toast('批量待确认失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    const n = r.data?.deferred ?? selected.size;
+    toast('已标记 ' + n + ' 条为待确认', 'ok');
+    setSelected(new Set());
+    refresh();
+  };
+  const rejectSelected = async () => {
+    if (selected.size === 0) return;
+    const note = window.prompt('批量拒绝原因（写入账本，可留空）：', '');
+    if (note === null) return;
+    const r = await j('/api/inbox/reject', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: [...selected], note }) });
+    if (!r.ok) { toast('批量拒绝失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    const n = r.data?.rejected ?? selected.size;
+    toast('已拒绝 ' + n + ' 条', 'ok');
+    setSelected(new Set());
+    refresh();
+  };
 
   // 只批用户显式勾选的条目，绝不隐式批量
   const toggle = (id) => setSelected((prev) => {
@@ -613,6 +635,8 @@ function MemoryPane({ navCount }) {
           </label>
           <span className="selinfo">已选 <b>${selected.size}</b> 条${individualPicked > 0 ? ' · 其中逐条级 ' + individualPicked + ' 条' : ''}</span>
           <button className="primary" onClick=${approveSelected} disabled=${selected.size === 0}>批量批准选中的 ${selected.size} 条</button>
+          <button onClick=${deferSelected} disabled=${selected.size === 0}>批量待确认 ${selected.size} 条</button>
+          <button className="danger" onClick=${rejectSelected} disabled=${selected.size === 0}>批量拒绝 ${selected.size} 条</button>
           <button className="ghost" onClick=${() => setSelected(new Set())} disabled=${selected.size === 0}>清除选择</button>
         </div>` : null}
 
@@ -1127,6 +1151,16 @@ function DistillReviewPane({ navCount }) {
     toast('已标记为待确认 ' + id, 'ok');
     load();
   };
+  const deferIds = async (ids) => {
+    if (ids.length === 0) { toast('请先勾选要标记的条目', 'err'); return; }
+    const why = window.prompt('把这批提案标记为「待确认」的原因：', '待确认');
+    if (why === null) return;
+    const r = await j('/api/inbox/defer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids, reason: why }) });
+    if (!r.ok) { toast('批量待确认失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已标记 ' + (r.data?.deferred ?? ids.length) + ' 条为待确认', 'ok');
+    setSelected(new Set());
+    load();
+  };
 
   if (state.loading && state.batches.length === 0) return html`<${Loading} />`;
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
@@ -1158,6 +1192,7 @@ function DistillReviewPane({ navCount }) {
           批准时同步废弃被蒸馏来源
         </label>
         <button className="primary" onClick=${() => approveIds([...selected], '选中')} disabled=${selected.size === 0}>批准选中 ${selected.size} 条</button>
+        <button onClick=${() => deferIds([...selected])} disabled=${selected.size === 0}>待确认选中 ${selected.size} 条</button>
         <button className="danger" onClick=${() => rejectIds([...selected])} disabled=${selected.size === 0}>拒绝选中 ${selected.size} 条</button>
         <input type="text" value=${reason} placeholder="拒绝原因（写入账本，可选）"
           onChange=${(e) => setReason(e.target.value)} style=${{ minWidth: 220 }} />

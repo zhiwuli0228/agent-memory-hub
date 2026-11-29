@@ -108,6 +108,23 @@ describe('deferred review state (待确认，参考材料而非知识)', () => {
     expect(active).toBeTruthy()
   })
 
+  it('batch defer/reopen/reject endpoints drive the ordinary review batch bar', () => {
+    const root = hub()
+    const a = propose(root, '批量 A')
+    const b = propose(root, '批量 B')
+    const api = createApiState(root)
+    const deferred = handleApi(api, 'POST', '/api/inbox/defer', { ids: [a, b], reason: '批量待确认' })
+    expect(deferred.status).toBe(200)
+    expect((deferred.body as { deferred: number }).deferred).toBe(2)
+    const reopened = handleApi(api, 'POST', '/api/inbox/reopen', { ids: [a, b] })
+    expect(reopened.status).toBe(200)
+    expect((reopened.body as { reopened: number }).reopened).toBe(2)
+    const rejected = handleApi(api, 'POST', '/api/inbox/reject', { ids: [a, b], note: '批量拒绝' })
+    expect(rejected.status).toBe(200)
+    expect((rejected.body as { rejected: number }).rejected).toBe(2)
+    expect(listProposals(root)).toHaveLength(0)
+  })
+
   it('CLI defer/reopen/list --deferred work', () => {
     const root = hub()
     const id = propose(root, 'CLI 待确认')
