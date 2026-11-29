@@ -8,6 +8,7 @@ import {
   failRunRecord,
   finishRunRecord,
   listRuns,
+  listRepairs,
   pendingDistillByRun,
   readDistillConfig,
   readRun,
@@ -80,8 +81,9 @@ function statusPayload(root: string): Record<string, unknown> {
   const status = computeDistillStatus(root, {
     queueDepth: queue.length,
     newEventCount: countLedgerEventsSince(root, watermark),
+    repairPending: listRepairs(root, 'pending').length,
   })
-  return { ...status, queue, deferred, deferredDepth: deferred.length }
+  return { ...status, queue, deferred, deferredDepth: deferred.length, repairs: listRepairs(root, 'pending') }
 }
 
 function groups(root: string): Array<Record<string, unknown>> {
@@ -121,6 +123,15 @@ export function runDistillAction(root: string, args: Record<string, unknown>): u
       maxHours: config.window.maxHours,
       maxEvents: config.window.maxEvents,
       instructionExtra: extra,
+      repair: listRepairs(root, 'pending').map((repair) => ({
+        id: repair.id,
+        targetRunId: repair.targetRunId,
+        feedback: repair.feedback,
+        rejectedProposalIds: repair.rejectedProposalIds,
+        rejectedProposals: repair.rejectedProposals ?? [],
+        rolledBackIds: repair.rolledBackIds,
+        createdAt: repair.createdAt,
+      })),
     })
   }
   if (action === 'curate') {
@@ -155,6 +166,7 @@ export function runDistillAction(root: string, args: Record<string, unknown>): u
         ...(typeof args['trigger'] === 'string' ? { trigger: args['trigger'] } : {}),
         ...(typeof args['model'] === 'string' ? { model: args['model'] } : {}),
         ...(typeof args['promptVersion'] === 'string' ? { promptVersion: args['promptVersion'] } : {}),
+        ...(typeof args['repairId'] === 'string' && args['repairId'] !== '' ? { repairId: args['repairId'] } : {}),
       })
       return { ok: true, resumed: started.resumed, run: started.run }
     })

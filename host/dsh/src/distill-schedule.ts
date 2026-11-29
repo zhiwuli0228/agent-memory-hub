@@ -1,4 +1,4 @@
-import type { DistillConfig } from 'agent-memory-hub'
+import type { DistillConfig, RepairRequest } from 'agent-memory-hub'
 
 /**
  * Mirror the hub's schedule config into a real DSH `schedule` task.
@@ -266,4 +266,69 @@ export async function reconcileDistillSchedule(
     report.error = error instanceof Error ? error.message : String(error)
   }
   return { report, reserved }
+}
+
+// ── automatic repair task ("this batch was not expected") ────────────────
+
+export function repairTaskTitle(repairId: string): string {
+  return `memhub:repair:${repairId}`
+}
+
+export function repairPrompt(root: string, config: DistillConfig, repair: RepairRequest): string {
+  const rejected = (repair.rejectedProposals ?? []).map((p) => `- ${p.id} [${p.type}] ${p.title}`).join('\n') || '（无）'
+  return [
+    `[memhub 自动修复] 修复请求 ${repair.id}；目标批次 ${repair.targetRunId}`,
+    `Hub：${root}`,
+    `反馈：${repair.feedback}`,
+    `被拒提案（不要重复）：\n${rejected}`,
+    `已回滚条目：${repair.rolledBackIds.join(', ') || '（无）'}`,
+    '',
+    '这是修复运行，不是普通蒸馏：先读取反馈，明确上一批哪里不符合预期，再重新提炼。',
+    '1. 调用 memory_distill({ action: "start", trigger: "repair", repairId: "' + repair.id + '" }) 开修复批次。',
+    '2. 调用 memory_distill({ action: "material" })；material.repair 会带反馈、被拒标题与回滚清单。',
+    '3. 按反馈修正：不要重复被拒绝的标题/结论；需要修正既有条目用 supersedes；范围/类型按 config.scope。',
+    '4. 每条提案仍用 memory_propose，带 origin="distill"、originId=<新 runId>、sourceRefs；distilledFrom 列出被吸收的 L1。',
+    '5. 全部处理完调用 memory_distill({ action: "finish", runId, counts: {...} })；失败用 fail。',
+    '绝不批准/commit；候选进「蒸馏审核」，人工决定。',
+  ].join('\n')
+}
+
+export interface RepairTaskReport {
+  repairId: string
+  action: 'created' | 'kept' | 'error'
+  taskId?: string
+  error?: string
+}
+
+/** Create one immediate one-shot task per pending repair request (or skip if
+ * an active task with the same title already exists). */
+export async function ensureRepairTasks(
+  service: ScheduleService,
+  root: string,
+  config: DistillConfig,
+  repairs: RepairRequest[],
+): Promise<RepairTaskReport[]> {
+  if (repairs.length === 0) return []
+  const tasks = await listAll(service)
+  const reports: RepairTaskReport[] = []
+  for (const repair of repairs) {
+    const title = repairTaskTitle(repair.id)
+    const existing = tasks.find((task) => task.title === title)
+    if (existing !== undefined && (existing.status === undefined || existing.status === 'active' || existing.status === 'paused')) {
+      reports.push({ repairId: repair.id, action: 'kept', taskId: existing.id })
+      continue
+    }
+    try {
+      const created = await service.create({
+        title,
+        prompt: repairPrompt(root, config, repair),
+        timing: { kind: 'at', at: new Date(Date.now() + 60_000).toISOString() },
+        target: { kind: 'new', create: { cwd: root } },
+      })
+      reports.push({ repairId: repair.id, action: 'created', taskId: created.id })
+    } catch (error) {
+      reports.push({ repairId: repair.id, action: 'error', error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return reports
 }

@@ -410,6 +410,9 @@ export function commitProposal(
   // knowledge entry with id RUN-xxxx instead of KNO-xxxx.
   const distillOrigin = proposal.frontmatter.extra['origin'] === 'distill'
   const effectiveOriginId = distillOrigin ? undefined : originId
+  const proposalOrigin = typeof proposal.frontmatter.extra['origin'] === 'string' && proposal.frontmatter.extra['origin'] !== ''
+    ? (proposal.frontmatter.extra['origin'] as string)
+    : undefined
   const rawDistilled = proposal.frontmatter.extra['distilled_from']
   const distilledFrom = (typeof rawDistilled === 'string'
     ? rawDistilled.split(/\s+/)
@@ -483,7 +486,15 @@ export function commitProposal(
       tags: proposal.frontmatter.tags,
       body: splitFrontmatter(readFileSync(proposal.path, 'utf8'))?.body ?? '',
       actor: opts?.channel ?? 'human',
-      ...(distilledFrom.length > 0 ? { extra: { derived_from: distilledFrom.join(' ') } } : {}),
+      ...(distilledFrom.length > 0 || proposalOrigin !== undefined || originId !== undefined
+        ? {
+            extra: {
+              ...(distilledFrom.length > 0 ? { derived_from: distilledFrom.join(' ') } : {}),
+              ...(proposalOrigin !== undefined ? { origin: proposalOrigin } : {}),
+              ...(originId !== undefined ? { origin_id: originId } : {}),
+            },
+          }
+        : {}),
     },
     helpers,
   )
@@ -673,6 +684,33 @@ export function reopenProposal(
   patchFrontmatterLine(proposal.path, 'defer_reason', "''")
   helpers.appendLedger(root, { type: 'proposal.reopened', proposalId: id, actor, at: new Date().toISOString() })
   return { id, reopened: true }
+}
+
+/** Reject a pending proposal: ledger the decision (with provenance), remove the file. */
+export function rejectProposal(
+  root: string,
+  id: string,
+  note: string | undefined,
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+): { id: string; rejected: true } {
+  const proposal = listProposals(root).find((candidate) => candidate.id === id)
+  if (proposal === undefined) {
+    throw new HubError(ErrorCode.E_NOT_FOUND, `pending proposal not found: ${id}`, { proposalId: id })
+  }
+  helpers.appendLedger(root, {
+    type: 'proposal.rejected',
+    proposalId: id,
+    ...(typeof proposal.frontmatter.extra['origin'] === 'string' ? { origin: proposal.frontmatter.extra['origin'] } : {}),
+    ...(typeof proposal.frontmatter.extra['origin_id'] === 'string' ? { originId: proposal.frontmatter.extra['origin_id'] } : {}),
+    ...(note !== undefined ? { note } : {}),
+    at: new Date().toISOString(),
+  })
+  try {
+    unlinkSync(proposal.path)
+  } catch {
+    // already gone — ledger still records the decision
+  }
+  return { id, rejected: true }
 }
 
 /** Soft-remove: status=deprecated + ledger record. Physical delete is explicit-only. */export function deprecateEntry(

@@ -4,7 +4,8 @@ import { atomicWrite } from './atomic.js'
 import { ErrorCode, HubError } from './errors.js'
 import { readExtractState, writeExtractState } from './extract.js'
 import { appendLedger, ledgerPath, readLedger } from './ledger.js'
-import { deprecateEntry, getEntry, isProposalDeferred, listProposals, restoreEntry } from './store.js'
+import type { LedgerRecord } from './ledger.js'
+import { deprecateEntry, getEntry, isProposalDeferred, listEntries, listProposals, rejectProposal, restoreEntry } from './store.js'
 
 /**
  * Scheduled distillation: configuration + run records (ADR-0031).
@@ -125,6 +126,10 @@ export interface DistillRun {
   counts: DistillRunCounts
   watermarkBefore: string
   watermarkAfter?: string
+  /** Set when this run repairs a rejected/rolled-back batch. */
+  repairOf?: string
+  repairId?: string
+  repairFeedback?: string
   error?: string
   notes?: string
 }
@@ -526,6 +531,8 @@ export interface DistillStatus {
   zeroOutputStreak: number
   /** Pending distill proposals waiting for the second review queue. */
   queueDepth: number
+  /** Pending repair requests ("this batch was not expected"). */
+  repairPending: number
   /** Ledger events waiting in the window; null when the caller did not supply it. */
   newEventCount: number | null
 }
@@ -539,7 +546,7 @@ export interface DistillStatus {
  */
 export function computeDistillStatus(
   root: string,
-  options: { now?: Date; queueDepth?: number; newEventCount?: number } = {},
+  options: { now?: Date; queueDepth?: number; newEventCount?: number; repairPending?: number } = {},
 ): DistillStatus {
   const now = options.now ?? new Date()
   const config = readDistillConfig(root)
@@ -553,6 +560,7 @@ export function computeDistillStatus(
   const inflightRun = scheduledRuns.find((r) => isRunStale(r, now.getTime()) === false && ['planned', 'extracting'].includes(r.status)) ?? null
   const queueDepth = options.queueDepth ?? 0
   const newEventCount = options.newEventCount ?? null
+  const repairPending = options.repairPending ?? 0
 
   let zeroOutputStreak = 0
   for (const r of scheduledRuns) {
@@ -567,10 +575,15 @@ export function computeDistillStatus(
   const reasons: string[] = []
   let due = false
 
-  if (!config.enabled) {
-    reasons.push('调度未启用')
-  } else if (config.missed.concurrency === 'forbid' && inflightRun !== null) {
+  if (config.missed.concurrency === 'forbid' && inflightRun !== null) {
     reasons.push(`已有运行在进行中（${inflightRun.id}）`)
+  } else if (repairPending > 0) {
+    // A rejected/rolled-back batch is an explicit request to re-distill; it
+    // overrides the schedule gate (but not an in-flight run or the human gate).
+    due = true
+    reasons.push(`待修复批次 ${repairPending} 条（修复请求优先）`)
+  } else if (!config.enabled) {
+    reasons.push('调度未启用')
   } else if (queueDepth >= config.thresholds.queuePressure) {
     // Backpressure: reduce generation instead of nagging the reviewer.
     reasons.push(`蒸馏审核队列积压 ${queueDepth} 条（阈值 ${config.thresholds.queuePressure}），先清理再生成`)
@@ -604,7 +617,7 @@ export function computeDistillStatus(
     }
   }
 
-  return { config, nextAt, due, reasons, lastRun: lastCompleted, inflight: inflightRun, zeroOutputStreak, queueDepth, newEventCount }
+  return { config, nextAt, due, reasons, lastRun: lastCompleted, inflight: inflightRun, zeroOutputStreak, queueDepth, repairPending, newEventCount }
 }
 
 // ── portable prompt: run the same batch from ANY agent platform ───────────
@@ -656,6 +669,7 @@ export function portableDistillPrompt(
     '2. 开批次：memory_distill({action:"start", trigger:"schedule"}) 或 `' + cli + ' distill run start --run-id <RUN-id> --trigger schedule ' + rootArg + '`。',
     '3. 取材料：memory_distill({action:"material"}) 或 `' + cli + ' extract material ' + rootArg + '`。',
     '4. 整理预检：memory_distill({action:"curate"}) 或 `' + cli + ' curate ' + rootArg + '`。',
+    '4b. 若 material.repair 非空：这是修复运行，按反馈修正，不要重复被拒标题；修正既有条目用 supersedes。',
     '5. 按下面的规则提取，逐条提交候选：memory_propose({...}) 或 `' + cli + ' propose ' + rootArg + ' --input proposals.json`。每条必须带 origin="distill"、originId=<RUN-id>、sourceRefs（含 ≤200 字原文证据）；重复/再萃取用 supersedes。',
     '6. 收尾：memory_distill({action:"finish", runId, counts:{...}}) 或 `' + cli + ' distill run finish --run-id <RUN-id> --counts \'{...}\' ' + rootArg + '`；失败用 fail，**不要** finish。',
     '7. 向用户汇报：runId、扫描事件数、提案数、自检丢弃数、当前审核队列深度。',
@@ -676,6 +690,191 @@ export function portableDistillPrompt(
   ].join('\n')
 }
 
+// ── repair requests: "this batch is not what we expected" ────────────────
+
+export type RepairStatus = 'pending' | 'consumed' | 'cancelled'
+
+export interface RepairRequest {
+  id: string
+  status: RepairStatus
+  createdAt: string
+  targetRunId: string
+  feedback: string
+  rejectedProposalIds: string[]
+  /** Snapshot of the rejected candidates (the files are gone afterwards). */
+  rejectedProposals: Array<{ id: string; type: string; title: string; summary: string }>
+  rolledBackIds: string[]
+  attempts: number
+  consumedByRunId?: string
+}
+
+export interface RepairRequestInput {
+  targetRunId?: string
+  proposalIds?: string[]
+  feedback: string
+  /** Reject every remaining proposal of the target run (default true). */
+  rejectPending?: boolean
+  /** Roll back approved entries produced by the run (default true). */
+  rollbackApproved?: boolean
+}
+
+export type RepairRequestedListener = (root: string, repair: RepairRequest) => void
+
+const repairListeners = new Set<RepairRequestedListener>()
+
+/** Host adapters use this to create an immediate one-time repair task. */
+export function onRepairRequested(listener: RepairRequestedListener): () => void {
+  repairListeners.add(listener)
+  return () => repairListeners.delete(listener)
+}
+
+export function repairDir(root: string): string {
+  return join(distillDir(root), 'repairs')
+}
+
+function repairPath(root: string, id: string): string {
+  return join(repairDir(root), `${id}.json`)
+}
+
+export function newRepairId(now = new Date()): string {
+  const stamp = now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+  return `REP-${stamp}-${Math.random().toString(36).slice(2, 6)}`
+}
+
+export function readRepair(root: string, id: string): RepairRequest | null {
+  const path = repairPath(root, id)
+  if (!existsSync(path)) return null
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as RepairRequest
+  } catch {
+    return null
+  }
+}
+
+export function writeRepair(root: string, repair: RepairRequest): RepairRequest {
+  mkdirSync(repairDir(root), { recursive: true })
+  atomicWrite(repairPath(root, repair.id), JSON.stringify(repair, null, 2) + '\n')
+  return repair
+}
+
+export function listRepairs(root: string, status?: RepairStatus): RepairRequest[] {
+  const dir = repairDir(root)
+  if (!existsSync(dir)) return []
+  const repairs: RepairRequest[] = []
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith('.json')) continue
+    try {
+      const repair = JSON.parse(readFileSync(join(dir, file), 'utf8')) as RepairRequest
+      if (status === undefined || repair.status === status) repairs.push(repair)
+    } catch {
+      // skip unreadable request
+    }
+  }
+  repairs.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+  return repairs
+}
+
+/**
+ * Mark a reviewed batch as "not what we expected":
+ *  1. reject its remaining pending proposals (with the feedback in the ledger),
+ *  2. roll back/deprecate entries already approved from that run,
+ *  3. write a pending repair request that the next run consumes as context.
+ * Does NOT auto-approve anything; the repair run still produces proposals.
+ */
+export function requestRepair(
+  root: string,
+  input: RepairRequestInput,
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+): RepairRequest {
+  const feedback = input.feedback.trim()
+  if (feedback === '') throw new HubError(ErrorCode.E_VALIDATION, 'repair feedback is required')
+  const proposals = listProposals(root)
+  let targetRunId = input.targetRunId?.trim() ?? ''
+  if (targetRunId === '') {
+    const ids = input.proposalIds ?? []
+    const found = proposals.find((p) => ids.includes(p.id))
+    if (found !== undefined && typeof found.frontmatter.extra['origin_id'] === 'string') {
+      targetRunId = found.frontmatter.extra['origin_id'] as string
+    }
+  }
+  if (targetRunId === '') {
+    throw new HubError(ErrorCode.E_VALIDATION, 'targetRunId (or proposalIds belonging to one run) is required')
+  }
+  const rejectedProposalIds: string[] = []
+  const rejectedProposals: RepairRequest['rejectedProposals'] = []
+  if (input.rejectPending !== false) {
+    const targets = proposals.filter(
+      (p) => p.frontmatter.extra['origin_id'] === targetRunId || (input.proposalIds ?? []).includes(p.id),
+    )
+    for (const proposal of targets) {
+      const snapshot = {
+        id: proposal.id,
+        type: proposal.frontmatter.type,
+        title: proposal.frontmatter.title,
+        summary: proposal.frontmatter.summary,
+      }
+      try {
+        rejectProposal(root, proposal.id, `repair: ${feedback}`, helpers)
+        rejectedProposalIds.push(proposal.id)
+        rejectedProposals.push(snapshot)
+      } catch {
+        // already gone / already rejected
+      }
+    }
+  }
+  const rolledBackIds: string[] = []
+  if (input.rollbackApproved !== false) {
+    const runEntries = listEntries(root, { includeSoftRemoved: false }).filter(
+      (entry) => entry.frontmatter.extra['origin_id'] === targetRunId,
+    )
+    for (const entry of runEntries) {
+      const id = entry.frontmatter.id
+      try {
+        if (typeof entry.frontmatter.extra['derived_from'] === 'string') rollbackDistill(root, id)
+        if (getEntry(root, id).frontmatter.status === 'accepted') {
+          deprecateEntry(root, id, `repair: ${feedback}`, { appendLedger: helpers.appendLedger })
+        }
+        rolledBackIds.push(id)
+      } catch {
+        // leave the entry for manual repair; the request still records intent
+      }
+    }
+  }
+  const repair: RepairRequest = {
+    id: newRepairId(),
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+    targetRunId,
+    feedback,
+    rejectedProposalIds,
+    rejectedProposals,
+    rolledBackIds,
+    attempts: 0,
+  }
+  writeRepair(root, repair)
+  for (const listener of repairListeners) {
+    try {
+      listener(root, repair)
+    } catch {
+      // a broken listener must not fail the request
+    }
+  }
+  return repair
+}
+
+export function consumeRepair(root: string, id: string, runId: string): RepairRequest | null {
+  const repair = readRepair(root, id)
+  if (repair === null) return null
+  const next: RepairRequest = { ...repair, status: 'consumed', consumedByRunId: runId, attempts: repair.attempts + 1 }
+  return writeRepair(root, next)
+}
+
+export function cancelRepair(root: string, id: string): RepairRequest | null {
+  const repair = readRepair(root, id)
+  if (repair === null) return null
+  return writeRepair(root, { ...repair, status: 'cancelled' })
+}
+
 // ── run lifecycle helpers (shared by CLI, panel API and MCP tool) ─────────
 
 export interface StartRunOptions {
@@ -684,6 +883,8 @@ export interface StartRunOptions {
   model?: string
   promptVersion?: string
   to?: string
+  /** Repair request this run is addressing (defaults to the oldest pending). */
+  repairId?: string
 }
 
 /** Open a run. Idempotent on the run id: a retried start resumes the record. */
@@ -693,6 +894,10 @@ export function startRunRecord(root: string, options: StartRunOptions = {}): { r
   if (existing !== null) return { run: existing, resumed: true }
   const watermark = readExtractState(root).lastExtractedAt
   const config = readDistillConfig(root)
+  const repairCandidate = options.repairId !== undefined
+    ? readRepair(root, options.repairId)
+    : (listRepairs(root, 'pending')[0] ?? null)
+  const repair = repairCandidate?.status === 'pending' ? repairCandidate : null
   const run: DistillRun = {
     id: runId,
     status: 'extracting',
@@ -709,6 +914,7 @@ export function startRunRecord(root: string, options: StartRunOptions = {}): { r
       : config.model !== null
         ? { model: `${config.model.provider}/${config.model.model}` }
         : {}),
+    ...(repair !== null ? { repairOf: repair.targetRunId, repairId: repair.id, repairFeedback: repair.feedback } : {}),
     promptVersion: options.promptVersion ?? DISTILL_PROMPT_VERSION,
     counts: emptyRunCounts(),
     watermarkBefore: watermark,
@@ -740,6 +946,7 @@ export function finishRunRecord(root: string, runId: string, counts: Partial<Dis
   // snapshot), not `finishedAt`, so events during the run are not lost.
   const previous = readExtractState(root).lastExtractedAt
   if (existing.window.to === '' || existing.window.to > previous) writeExtractState(root, existing.window.to)
+  if (existing.repairId !== undefined) consumeRepair(root, existing.repairId, runId)
   return run
 }
 

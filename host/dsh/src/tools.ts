@@ -383,6 +383,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
       properties: {
         action: { type: 'string', enum: ['status', 'due', 'start', 'material', 'curate', 'finish', 'fail', 'queue', 'config'] },
         runId: { type: 'string', description: 'Batch identity for start/finish/fail (RUN-xxxx).' },
+        repairId: { type: 'string', description: 'Repair request id (REP-xxxx) to address in this run (start only).' },
         trigger: { type: 'string', description: 'schedule | manual | catchup (start only).' },
         model: { type: 'string', description: 'Model label recorded on the run (start only).' },
         since: { type: 'string', description: 'Override the material window start (ISO; material only).' },

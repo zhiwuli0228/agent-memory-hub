@@ -70,6 +70,18 @@ DSH 只提供三件专属能力：schedule 触发、模型绑定（`agent.model.
 5. **审批**：仍然是人在面板 127.0.0.1:7777「蒸馏审核」或 `memhub inbox approve`；平台 agent 绝不能批准。
 6. 若同一台机器也装了 DSH 宿主，设 `distillSchedule: false`，避免 DSH 与平台双触发。
 
+## 修复运行（repair）：上一批不是预期数据
+
+当审核者点「这批不对，触发修复」（或 `memhub distill repair --run RUN-x --feedback "..."`），
+系统会拒绝该批剩余提案、回滚已批准条目、并创建 `REP-xxxx` 修复请求。下一次运行：
+
+1. `start` 会自动带上 `repairId`（也可显式传），run 记录 `repairOf` + `repairFeedback`；
+2. `material.repair` 给出反馈、被拒标题、回滚清单；
+3. 按反馈修正，**不要重复被拒标题/结论**；修正既有条目用 `supersedes`；
+4. `finish` 成功后才把修复请求标记 `consumed`；失败用 `fail`，请求保留可重试。
+
+修复产物仍是普通提案，进「蒸馏审核」，人工批准；不会自动入库。
+
 ## 执行流程
 
 ### 第 0 步：判断该不该跑
@@ -81,7 +93,7 @@ memory_distill({ action: "due" })
 
 （CLI：`memhub distill due --root <hub>`，退出码 0 = 该跑，1 = 不跑。）
 
-拒绝执行的情况：`queueDepth >= thresholds.queuePressure`（审核积压）、`inflight` 非空（已有批次在跑）、`enabled=false`、`newEventCount < thresholds.minEvents`（安静窗口）。
+拒绝执行的情况：`queueDepth >= thresholds.queuePressure`（审核积压）、`inflight` 非空（已有批次在跑）、`enabled=false`、`newEventCount < thresholds.minEvents`（安静窗口）。**例外**：`repairPending > 0` 时即使调度关闭也应处理修复请求（`due=true`）。
 
 ### 第 1 步：读配置，开一个 run
 

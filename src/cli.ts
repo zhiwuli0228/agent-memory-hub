@@ -30,10 +30,12 @@ import {
   failRunRecord,
   finishRunRecord,
   listRuns,
+  listRepairs,
   pendingDistillByRun,
   portableDistillPrompt,
   readDistillConfig,
   readRun,
+  requestRepair,
   rollbackDistill,
   startRunRecord,
   writeDistillConfig,
@@ -90,6 +92,11 @@ interface CliArgs {
   /** inbox: show only deferred proposals / defer until */
   deferred?: boolean
   until?: string
+  /** repair: what was wrong, and which repair request to start */
+  feedback?: string
+  repairId?: string
+  rejectPending?: boolean
+  rollbackApproved?: boolean
 }
 
 /** Recursive directory collector (titleCache mtime bump after pull). */
@@ -285,6 +292,10 @@ function parseArgs(argv: string[]): CliArgs {
         args.runId = argv[i + 1]
         i += 1
         break
+      case '--run':
+        args.runId = argv[i + 1]
+        i += 1
+        break
       case '--trigger':
         args.trigger = argv[i + 1]
         i += 1
@@ -325,6 +336,20 @@ function parseArgs(argv: string[]): CliArgs {
       case '--until':
         args.until = argv[i + 1]
         i += 1
+        break
+      case '--feedback':
+        args.feedback = argv[i + 1]
+        i += 1
+        break
+      case '--repair-id':
+        args.repairId = argv[i + 1]
+        i += 1
+        break
+      case '--no-reject-pending':
+        args.rejectPending = false
+        break
+      case '--no-rollback-approved':
+        args.rollbackApproved = false
         break
       default:
         args._.push(arg)
@@ -771,6 +796,15 @@ export function main(argv: string[]): number {
             maxHours: config.window.maxHours,
             maxEvents: config.window.maxEvents,
             instructionExtra: scopeLine,
+            repair: listRepairs(root, 'pending').map((repair) => ({
+              id: repair.id,
+              targetRunId: repair.targetRunId,
+              feedback: repair.feedback,
+              rejectedProposalIds: repair.rejectedProposalIds,
+              rejectedProposals: repair.rejectedProposals ?? [],
+              rolledBackIds: repair.rolledBackIds,
+              createdAt: repair.createdAt,
+            })),
           })
           out(material, true) // always JSON — it is consumed by an agent, not a human
           return 0
@@ -840,8 +874,9 @@ export function main(argv: string[]): number {
           const status = computeDistillStatus(root, {
             queueDepth: queue.length,
             newEventCount: countLedgerEventsSince(root, watermark),
+            repairPending: listRepairs(root, 'pending').length,
           })
-          out({ ...status, queue }, args.json)
+          out({ ...status, queue, repairs: listRepairs(root, 'pending') }, args.json)
           return 0
         }
         if (sub === 'due') {
@@ -851,8 +886,9 @@ export function main(argv: string[]): number {
           const status = computeDistillStatus(root, {
             queueDepth: queue.length,
             newEventCount: countLedgerEventsSince(root, watermark),
+            repairPending: listRepairs(root, 'pending').length,
           })
-          out({ due: status.due, nextAt: status.nextAt, reasons: status.reasons, zeroOutputStreak: status.zeroOutputStreak }, true)
+          out({ due: status.due, nextAt: status.nextAt, reasons: status.reasons, zeroOutputStreak: status.zeroOutputStreak, repairPending: status.repairPending }, true)
           return status.due ? 0 : 1
         }
         if (sub === 'config') {
@@ -917,6 +953,21 @@ export function main(argv: string[]): number {
           out(result, true)
           return 0
         }
+        if (sub === 'repair') {
+          const targetRunId = (args.runId ?? args._[2] ?? '').trim()
+          const feedback = (args.feedback ?? args.note ?? '').trim()
+          if (targetRunId === '' || feedback === '') {
+            throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub distill repair --run <RUN-id> --feedback "哪里不符合预期" [--no-reject-pending] [--no-rollback-approved]')
+          }
+          const repair = requestRepair(root, {
+            targetRunId,
+            feedback,
+            rejectPending: args.rejectPending !== false,
+            rollbackApproved: args.rollbackApproved !== false,
+          }, { appendLedger: humanLedger })
+          out(repair, true)
+          return 0
+        }
         if (sub === 'run') {
           const action = args._[2]
           const runId = args.runId ?? ''
@@ -932,6 +983,7 @@ export function main(argv: string[]): number {
               ...(args.trigger !== undefined ? { trigger: args.trigger } : {}),
               ...(typeof meta['model'] === 'string' ? { model: meta['model'] as string } : {}),
               ...(typeof meta['promptVersion'] === 'string' ? { promptVersion: meta['promptVersion'] as string } : {}),
+              ...(args.repairId !== undefined ? { repairId: args.repairId } : {}),
             })
             out({ ok: true, resumed: started.resumed, run: started.run }, args.json)
             return 0
@@ -964,7 +1016,7 @@ export function main(argv: string[]): number {
         }
         throw new HubError(
           ErrorCode.E_VALIDATION,
-          'usage: memhub distill <status|due|config|prompt|run|queue|rollback>\n  status: config + next trigger + due + last run + queue depth\n  due:    exit 0 when a run is due\n  config: print (or --set <json> patch) the schedule\n  prompt: self-contained prompt for a non-DSH scheduler\n  run:    start|finish|fail|list — give each extraction a run identity\n  queue:  distill-origin proposals grouped by run (the second review queue)\n  rollback: restore L1 sources retired by a distilled entry',
+          'usage: memhub distill <status|due|config|prompt|run|queue|rollback|repair>\n  status: config + next trigger + due + last run + queue depth\n  due:    exit 0 when a run is due\n  config: print (or --set <json> patch) the schedule\n  prompt: self-contained prompt for a non-DSH scheduler\n  run:    start|finish|fail|list — give each extraction a run identity\n  queue:  distill-origin proposals grouped by run (the second review queue)\n  rollback: restore L1 sources retired by a distilled entry\n  repair: reject a bad batch, roll back its entries, enqueue a repair run',
         )
       }
       case 'sync': {
@@ -1741,6 +1793,9 @@ function printHelp(): void {
   memhub distill rollback --derived <KNO-id> [--deprecate-derived]
                                       restore the L1 sources retired by a
                                       distilled entry (optionally deprecate it)
+  memhub distill repair --run <RUN-id> --feedback "哪里不符合预期"
+                                      reject the batch, roll back approved
+                                      entries, enqueue an automatic repair run
   memhub hub <push|pull> --remote <central-serve-url> [--since iso]
                                       ADR-0012 hub-to-hub sync: push local approved entries
                                       as central proposals (central inbox = review gate);

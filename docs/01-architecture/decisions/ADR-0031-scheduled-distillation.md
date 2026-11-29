@@ -169,3 +169,28 @@ L1；批准后 L1 仍留在知识库里与 L2 竞争检索，形成"蒸馏了但
 
 **后果**：审核不再被迫二选一；不确定的候选有归处，且不会污染核心知识；后续蒸馏可以
 借鉴但不会复用为事实。
+
+## 10. 自动修复：当蒸馏产物不是预期数据（2026-11-29 追加）
+
+**问题**：一批蒸馏可能"方向错了"（范围/对象/粒度不对），人工逐条拒绝只能止损，
+不能把"哪里错了"变成下一轮的营养；已批准的错条目还要人工回滚。
+
+**决策：修复请求（REP-xxxx）**
+
+- **触发**：蒸馏审核批次头部「这批不对，触发修复」；或 CLI
+  `memhub distill repair --run RUN-x --feedback "..."`；API `POST /api/distill/repair`。
+- **一次触发做三件事**：
+  1. 拒绝该批**剩余待审**提案（账本记 `proposal.rejected`，带 origin/originId）；
+  2. 回滚该批**已批准**条目：恢复其 L1 来源并软废弃该 L2（复用 rollbackDistill）；
+  3. 写 `records/distill/repairs/REP-*.json`（feedback / 被拒 / 回滚清单 / status）。
+- **自动执行**：DSH 宿主监听修复请求，创建一条 60 秒后执行的**一次性** schedule 任务
+  （`memhub:repair:<REP>`），新会话按修复提示词运行；没有 DSH 时 `distill due`
+  在 `repairPending>0` 时返回 0，外部调度器下一轮接管。
+- **修复运行**：`start` 自动带 `repairId`，run 记录 `repairOf`/`repairFeedback`；
+  `material.repair` 带反馈与被拒/回滚清单；instruction 明确"这是修复运行，不要重复
+  被拒标题，修正既有条目用 supersedes"。
+- **事务性**：`finish` 成功才把请求置 `consumed`；`fail` 保留请求，可重试；
+  修复产物仍是 pending 提案，人工批准，不自动入库。
+
+**为什么不是"重新跑一遍普通蒸馏"**：普通重新跑不知道上一批错在哪，容易重复同样
+错误；修复请求把"预期差异"变成显式输入，并先清掉错误产物，避免污染知识库。

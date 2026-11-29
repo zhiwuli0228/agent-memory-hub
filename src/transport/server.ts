@@ -7,15 +7,18 @@ import { acquireLock, assertFencing, lockInfo, releaseLock } from '../core/lock.
 import { commitKnowledge, commitProposal, createProposal, deferProposal, deprecateEntry, getEntry, hardDeleteEntry, isProposalDeferred, listEntries, listProposals, reopenProposal, restoreEntry } from '../core/store.js'
 import {
   DISTILL_PROMPT_VERSION,
+  cancelRepair,
   closeReviewedRuns,
   computeDistillStatus,
   emptyRunCounts,
   failRunRecord,
   finishRunRecord,
   listRuns,
+  listRepairs,
   pendingDistillByRun,
   readDistillConfig,
   readRun,
+  requestRepair,
   rollbackDistill,
   startRunRecord,
   writeDistillConfig,
@@ -237,6 +240,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const status = computeDistillStatus(state.hubRoot, {
           queueDepth: pendingDistill.length,
           newEventCount: countLedgerEventsSince(state.hubRoot, watermark),
+          repairPending: listRepairs(state.hubRoot, 'pending').length,
         })
         return ok({
           ...status,
@@ -244,6 +248,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           promptVersion: DISTILL_PROMPT_VERSION,
           capabilities: state.capabilities ?? null,
           deferredDepth: deferredDistill,
+          repairs: listRepairs(state.hubRoot, 'pending'),
         })
       }
       case 'GET /api/distill/curate': {
@@ -348,6 +353,26 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const batches = Object.entries(grouped).map(([runId, items]) => ({ runId, items, run: readRun(state.hubRoot, runId) }))
         batches.sort((a, b) => ((a.run?.startedAt ?? '') < (b.run?.startedAt ?? '') ? 1 : -1))
         return ok({ total: all.length, deferredTotal, batches })
+      }
+      case 'POST /api/distill/repair': {
+        // "This batch is not what we expected": reject its pending proposals,
+        // roll back its approved entries, and enqueue a repair request. The
+        // next run consumes the feedback as material; nothing is auto-approved.
+        return withWriteLock(state.hubRoot, () => {
+          const repair = requestRepair(state.hubRoot, {
+            ...(typeof body?.['runId'] === 'string' ? { targetRunId: body['runId'] } : {}),
+            ...(Array.isArray(body?.['proposalIds']) ? { proposalIds: (body['proposalIds'] as unknown[]).map(String) } : {}),
+            feedback: String(body?.['feedback'] ?? ''),
+            rejectPending: body?.['rejectPending'] !== false,
+            rollbackApproved: body?.['rollbackApproved'] !== false,
+          }, { appendLedger: (root, record) => appendLedger(ledgerPath(root), record) })
+          state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+          state.metrics = emptyMetrics(state.index)
+          return ok({ ok: true, repair })
+        })
+      }
+      case 'GET /api/distill/repairs': {
+        return ok({ repairs: listRepairs(state.hubRoot) })
       }
       case 'POST /api/distill/rollback': {
         // Undo source retirement for one distilled entry. Append-only: both
@@ -576,6 +601,14 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         if (r.status === 200) rejected.push(id)
       }
       return ok({ rejected: rejected.length, ids: rejected })
+    }
+    const repairCancelMatch = /^\/api\/distill\/repairs\/([A-Za-z0-9-]+)\/cancel$/.exec(path)
+    if (repairCancelMatch !== null && method === 'POST') {
+      return withWriteLock(state.hubRoot, () => {
+        const repair = cancelRepair(state.hubRoot, repairCancelMatch[1] ?? '')
+        if (repair === null) return bad(404, 'repair request not found')
+        return ok({ ok: true, repair })
+      })
     }
     const deferMatch = /^\/api\/inbox\/([A-Za-z0-9-]+)\/defer$/.exec(path)
     if (deferMatch !== null && method === 'POST') {

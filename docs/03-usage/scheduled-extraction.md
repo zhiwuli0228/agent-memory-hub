@@ -95,6 +95,7 @@ memory_distill({ action: "finish", runId, counts: {...} })
 - **来源与退役**：每条提案带 `distilledFrom: [KNO-...]` 列出被蒸馏的 L1；审核卡片直接显示这些条目的标题/状态。批准时默认把来源**软废弃**（文件保留、status=deprecated），并在账本写 `knowledge.retired_by_distill`，面板可取消勾选；回退用 `memhub distill rollback --derived <KNO>`（可加 `--deprecate-derived` 连 L2 一起废弃），或在条目详情点「恢复全部来源」。
 - 所有候选进「蒸馏审核」独立页签（按 run 批次分组，高风险类型强制逐条），**绝不自动入库**。
 - **待确认（deferred）**：既不够入库也不该扔的候选，点「待确认」保留为参考材料（`review_state: deferred` + 原因/复核时间）；它不进入检索/curate/队列压力，但会作为 `deferred` 参考进入下一次 `extract material`。`memhub inbox reopen` 可随时恢复待审；`reject` 仍是终态（文件移除）。
+- **自动修复**：整批方向不对时点批次头「这批不对，触发修复」（或 `memhub distill repair --run RUN --feedback "..."`）。它会拒绝剩余提案、回滚已批准条目（恢复 L1 来源）、写 `REP-xxxx` 请求；DSH 宿主创建 60 秒后的一次性修复任务，无 DSH 时 `distill due` 在有待修复请求时返回 0。修复运行的 `material.repair` 带反馈，产物仍进审核。
 - `autoPromote` 默认关闭；即使开启也只作用于低风险类型且带日配额/TTL（产品规则：审核后方可入库）。
 
 ### 3. 外部调度器（没有 DSH / 跨宿主）

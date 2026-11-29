@@ -887,6 +887,7 @@ function DistillPane() {
         <span>现在 <b>${d.due ? '该跑了' : '不跑'}</b></span>
         <span>待蒸馏审核 <b>${d.queueDepth ?? 0}</b></span>
         <span>待确认 <b>${d.deferredDepth ?? 0}</b></span>
+        <span>待修复 <b>${(d.repairs ?? []).length}</b></span>
         <span>连续零产出 <b>${d.zeroOutputStreak ?? 0}</b></span>
       </div>
 
@@ -898,6 +899,18 @@ function DistillPane() {
       ${d.zeroOutputStreak >= (cfg.notify?.zeroOutputAlertAfter ?? 2) && d.zeroOutputStreak > 0 ? html`
         <div className="card error-card"><div className="err-title">⚠ 连续 ${d.zeroOutputStreak} 轮零产出</div>
           <div className="summary">蒸馏在跑但没有提出任何知识，通常是提示词或窗口选错了——不要当成正常。</div></div>` : null}
+
+      ${(d.repairs ?? []).length > 0 ? html`
+        <div className="card error-card">
+          <h3>待修复批次（${d.repairs.length}）</h3>
+          <div className="summary">下一次修复运行会读取这些反馈；修复产物仍进「蒸馏审核」，不会自动入库。</div>
+          ${d.repairs.map((repair) => html`
+            <div className="summary" key=${repair.id}>
+              <b>${repair.id}</b> · 目标 ${repair.targetRunId} · ${repair.feedback}
+              ${repair.rejectedProposalIds?.length ? ` · 已拒绝 ${repair.rejectedProposalIds.length} 条` : ''}
+              ${repair.rolledBackIds?.length ? ` · 已回滚 ${repair.rolledBackIds.length} 条` : ''}
+            </div>`)}
+        </div>` : null}
 
       <div className="card">
         <h3>定时蒸馏配置</h3>
@@ -1161,6 +1174,22 @@ function DistillReviewPane({ navCount }) {
     setSelected(new Set());
     load();
   };
+  const repairBatch = async (runId) => {
+    if (!runId) { toast('该批次没有 runId，无法自动修复', 'err'); return; }
+    const feedback = window.prompt('这批蒸馏哪里不符合预期？（会写入修复请求，下一次运行据此修正）', '');
+    if (feedback === null || feedback.trim() === '') return;
+    if (!window.confirm('触发修复会：拒绝本批剩余提案、回滚本批已批准的条目、创建一条待修复请求。继续？')) return;
+    const r = await j('/api/distill/repair', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ runId, feedback, rejectPending: true, rollbackApproved: true }),
+    });
+    if (!r.ok) { toast('触发修复失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    const rep = r.data?.repair;
+    toast('已创建修复请求 ' + (rep?.id ?? '') + '（待下一次修复运行）', 'ok');
+    setSelected(new Set());
+    load();
+  };
 
   if (state.loading && state.batches.length === 0) return html`<${Loading} />`;
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
@@ -1215,6 +1244,8 @@ function DistillReviewPane({ navCount }) {
                 ${run ? fmtTime(run.startedAt) + ' · 耗时 ' + Math.round((run.durationMs ?? 0) / 1000) + 's · ' + (run.promptVersion ?? '') : '（无运行记录）'}
               </span>
               <span className="bccount">来源 ${items.reduce((n, i) => n + (i.derivedFrom?.length ?? 0), 0)} · 高 ${risk.length} · 低 ${safe.length}</span>
+              <button className="mini" title="拒绝本批剩余提案、回滚已批准条目、创建修复请求"
+                onClick=${(ev) => { ev.stopPropagation(); repairBatch(batch.runId); }}>这批不对，触发修复</button>
             </div>
 
             ${isOpen ? html`

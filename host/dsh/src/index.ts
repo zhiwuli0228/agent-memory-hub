@@ -2,7 +2,7 @@ import { execSync } from 'node:child_process'
 import * as hub from 'agent-memory-hub'
 import { resolveHubRoot, type AdapterConfig, type AgentLike, type HostContext, type ToolDefinition } from './host-types.js'
 import { createTools, createHubContext } from './tools.js'
-import { reconcileDistillSchedule, type ScheduleService, type ScheduleTask } from './distill-schedule.js'
+import { reconcileDistillSchedule, ensureRepairTasks, type ScheduleService, type ScheduleTask } from './distill-schedule.js'
 
 /**
  * DSH thin adapter for agent-memory-hub (ADR-0001: no host glue in core —
@@ -153,6 +153,14 @@ function startDistillSchedule(ctx: HostContext, root: string, config?: AdapterCo
         if (report.action === 'error') ctx.logger?.warn(`agent-memory-hub-dsh: distill schedule ${line}`)
         else ctx.logger?.info(`agent-memory-hub-dsh: distill schedule ${line}`)
       }
+      const repairs = hub.listRepairs(root, 'pending')
+      if (repairs.length > 0) {
+        const repairReports = await ensureRepairTasks(service, root, cfg, repairs)
+        for (const repair of repairReports) {
+          if (repair.action === 'created') ctx.logger?.info(`agent-memory-hub-dsh: repair task ${repair.repairId} created (${repair.taskId ?? ''})`)
+          else if (repair.action === 'error') ctx.logger?.warn(`agent-memory-hub-dsh: repair task ${repair.repairId} failed: ${repair.error ?? ''}`)
+        }
+      }
     } catch (error) {
       ctx.logger?.warn(`agent-memory-hub-dsh: distill schedule reconcile failed: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -173,6 +181,22 @@ function startDistillSchedule(ctx: HostContext, root: string, config?: AdapterCo
   // updates the task immediately instead of waiting for the polling tick.
   const offConfig = hub.onDistillConfigChanged((changedRoot) => {
     if (changedRoot === root) void reconcile()
+  })
+  const offRepair = hub.onRepairRequested((changedRoot, repair) => {
+    if (changedRoot !== root) return
+    const service = scheduleService(ctx)
+    if (service === null) {
+      ctx.logger?.warn('agent-memory-hub-dsh: repair requested but schedule service unavailable; external scheduler must pick it up')
+      return
+    }
+    void ensureRepairTasks(service, root, hub.readDistillConfig(root), [repair]).then((reports) => {
+      for (const report of reports) {
+        if (report.action === 'created') ctx.logger?.info(`agent-memory-hub-dsh: repair task ${report.repairId} created (${report.taskId ?? ''})`)
+        else if (report.action === 'error') ctx.logger?.warn(`agent-memory-hub-dsh: repair task ${report.repairId} failed: ${report.error ?? ''}`)
+      }
+    }).catch((error: unknown) => {
+      ctx.logger?.warn(`agent-memory-hub-dsh: repair task creation failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
   })
   // CLI `distill config --set` runs in another process, so poll the file as a
   // safety net. Five minutes is far cheaper than a stale automation task.
@@ -196,6 +220,7 @@ function startDistillSchedule(ctx: HostContext, root: string, config?: AdapterCo
 
   ctx.effect?.(() => () => {
     offConfig()
+    offRepair()
     offAgent()
     clearInterval(timer)
   }, `${name}-distill-schedule`)

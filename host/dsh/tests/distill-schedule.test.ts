@@ -3,10 +3,12 @@ import { defaultDistillConfig, normalizeDistillConfig, type DistillConfig } from
 import {
   distillPrompt,
   distillTaskTitle,
+  ensureRepairTasks,
   reconcileDistillSchedule,
   type ScheduleService,
   type ScheduleTask,
 } from '../src/distill-schedule.js'
+import type { RepairRequest } from 'agent-memory-hub'
 
 class FakeSchedule implements ScheduleService {
   tasks: ScheduleTask[] = []
@@ -180,5 +182,29 @@ describe('DSH distill schedule adapter (ADR-0031)', () => {
   it('titles are per hub root so two hubs never fight over one task', () => {
     expect(distillTaskTitle('E:\\a\\hub')).not.toBe(distillTaskTitle('E:\\b\\hub'))
     expect(distillTaskTitle('E:\\a\\hub')).toBe(distillTaskTitle('E:\\a\\hub'))
+  })
+
+  it('creates one immediate one-shot repair task and keeps it on the next pass', async () => {
+    const service = new FakeSchedule()
+    const repair: RepairRequest = {
+      id: 'REP-20261129140000-abcd',
+      status: 'pending',
+      createdAt: '2026-11-29T06:00:00.000Z',
+      targetRunId: 'RUN-ERR-1',
+      feedback: '范围错了，应该按项目而不是全局',
+      rejectedProposalIds: ['PRO-1'],
+      rejectedProposals: [{ id: 'PRO-1', type: 'knowledge', title: '错误候选', summary: 'summary' }],
+      rolledBackIds: ['KNO-2'],
+      attempts: 0,
+    }
+    const first = await ensureRepairTasks(service, 'E:\\hub', enabled(), [repair])
+    expect(first[0]?.action).toBe('created')
+    expect(service.tasks).toHaveLength(1)
+    expect(service.tasks[0]?.kind).toBe('at')
+    expect(service.tasks[0]?.title).toBe('memhub:repair:REP-20261129140000-abcd')
+    expect(service.tasks[0]?.prompt).toContain('范围错了')
+    const second = await ensureRepairTasks(service, 'E:\\hub', enabled(), [repair])
+    expect(second[0]?.action).toBe('kept')
+    expect(service.tasks).toHaveLength(1)
   })
 })

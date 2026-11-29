@@ -82,6 +82,16 @@ export interface ExtractionMaterial {
     until: string | null
     sourceRefs: string
   }>
+  /** Pending "fix this batch" feedback; empty on a normal run. */
+  repair: Array<{
+    id: string
+    targetRunId: string
+    feedback: string
+    rejectedProposalIds: string[]
+    rejectedProposals: Array<{ id: string; type: string; title: string; summary: string }>
+    rolledBackIds: string[]
+    createdAt: string
+  }>
   instruction: string
 }
 
@@ -106,6 +116,8 @@ export interface ExtractionMaterialOptions {
   maxEvents?: number
   /** Extra instruction lines appended by the caller (scope/thresholds/model). */
   instructionExtra?: string
+  /** Pending repair feedback, resolved by the caller (avoids a store cycle). */
+  repair?: ExtractionMaterial['repair']
 }
 
 export function buildExtractionMaterial(
@@ -163,8 +175,7 @@ export function buildExtractionMaterial(
     truncated,
     entries,
     pendingTitles: activeProposals.map((p) => p.frontmatter.title),
-    deferred: deferredProposals.map((p) => ({
-      id: p.id,
+    deferred: deferredProposals.map((p) => ({      id: p.id,
       type: p.frontmatter.type,
       title: p.frontmatter.title,
       summary: p.frontmatter.summary,
@@ -173,6 +184,7 @@ export function buildExtractionMaterial(
       until: typeof p.frontmatter.extra['defer_until'] === 'string' ? (p.frontmatter.extra['defer_until'] as string) : null,
       sourceRefs: typeof p.frontmatter.extra['source_refs'] === 'string' ? (p.frontmatter.extra['source_refs'] as string) : '',
     })),
+    repair: options.repair ?? [],
     instruction:
       'Distill REUSABLE, host-agnostic knowledge from ledgerEvents. Generalize environment-specific flows ' +
       '(parameters -> placeholders, per-env details -> a dedicated section). Submit each proposal with the ' +
@@ -180,7 +192,9 @@ export function buildExtractionMaterial(
       'to re-extract an existing entry instead of duplicating. Run `memhub curate` first and let duplicate/merge ' +
       'rows decide supersedes vs a new entry. Never re-propose something already in entries. `deferred` entries ' +
       'are REFERENCE ONLY (待确认, not accepted knowledge): use them to avoid duplicates / borrow context, never ' +
-      'as facts and never re-propose them verbatim. Finish the run with `memhub distill run finish` (that advances ' +
+      'as facts and never re-propose them verbatim. If `repair` is non-empty, this is a REPAIR run: ' +
+      'the previous batch was rejected/rolled back; address the feedback explicitly, do not repeat the rejected ' +
+      'titles, and use supersedes when correcting an entry that already exists. Finish the run with `memhub distill run finish` (that advances ' +
       'the watermark) — never `memhub propose` (no such command).' +
       (options.instructionExtra !== undefined && options.instructionExtra !== ''
         ? `\n${options.instructionExtra}`
