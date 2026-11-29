@@ -2,16 +2,21 @@
 
 ## 1. DSH：插件设置里明确指定
 
-1. 先创建/准备 hub：
+**DSH 里不需要 `memhub` 命令在 PATH 上**：插件内置 core，root 指向不存在或空目录时会自动初始化。
 
-   ```sh
-   memhub init --root D:\mem\my-hub
-   ```
+1. 打开 DSH **Settings → Plugins**，进入已安装的 **Agent Memory Hub** bundle 页；
+2. 在该 bundle 下的 **记忆中枢** 插件行点 **「配置」/齿轮**（不是 bundle 本身的开关）；
+3. 把 `root` 填成**绝对路径** `D:\mem\my-hub`；目录不存在/为空会自动创建 hub 模板。
+4. 保存后插件重载；工具注册日志会打印 `hub: D:\mem\my-hub`。
 
-2. 打开 DSH **Settings → Plugins**，进入已安装的 **Agent Memory Hub** bundle 页；
-3. 在该 bundle 下的 **记忆中枢** 插件行点 **「配置」/齿轮**（不是 bundle 本身的开关）；
-4. 把 `root` 填成**绝对路径** `D:\mem\my-hub`。
-5. 保存后插件重载；工具注册日志会打印 `hub: D:\mem\my-hub`。
+> 如果目录里已有其它文件但没有 `hub.yaml`，插件会拒绝初始化并告警，不会覆盖。
+> 只有你想用 CLI 时才需要 `npm i -g agent-memory-hub`；DSH-only 安装不需要。
+
+可选（已安装 CLI 时）：
+
+```sh
+memhub init --root D:\mem\my-hub
+```
 
 字段说明：
 
@@ -22,8 +27,8 @@
 | `toolConflict` | `skip` | 与旧插件工具重名时保留现有（skip）或改名为 `memory_*__amh`（suffix） |
 | `distillSchedule` | `true` | 是否把定时蒸馏配置同步成 DSH schedule 任务 |
 
-> `root` 未初始化时插件不会静默换目录：日志明确提示，记忆工具不注册；在设置里改对路径即可。
-> 同一台机器只有一个 profile 时不需要设置 `MEMHUB_ROOT`；设置项优先于环境变量。
+> `root` 未初始化且不符合自动初始化条件时，插件不会静默换目录：日志明确提示，记忆工具不注册。
+> **不要设机器级 `MEMHUB_ROOT`**；DSH 有 `root` 时它被忽略，其他工具优先每次带 `--root`。
 
 ## 2. 一键迁移（DSH 面板）
 
@@ -38,13 +43,11 @@
 
 失败时不会覆盖已有目标；复制校验失败会清理临时目录。
 
-## 3. 命令行（DSH/其他工具/服务器）
+## 3. 命令行（只有非 DSH 宿主才需要）
 
 ```sh
-# 复制 + 校验，旧目录保留
+npm i -g agent-memory-hub      # 提供 memhub；不想全局安装可用 npx agent-memory-hub
 memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub
-
-# 校验通过后删除旧目录（不可逆）
 memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub --move
 ```
 
@@ -52,11 +55,11 @@ memhub migrate --from D:\mem\old-hub --to D:\mem\new-hub --move
 
 ```sh
 memhub mcp --root D:\mem\new-hub              # MCP 宿主（Claude Code / OpenCode…）
-memhub install claude-code --root D:\mem\new-hub   # 重写宿主配置 + 环境变量
-export MEMHUB_ROOT=D:\mem\new-hub            # 或 PowerShell: setx MEMHUB_ROOT ...
+memhub install claude-code --root D:\mem\new-hub   # 重写宿主配置
 ```
 
-`--root` 优先于 `MEMHUB_ROOT`；`MEMHUB_ROOT` 优先于当前工作目录。
+**不要** `setx MEMHUB_ROOT` 设机器级环境变量。`--root` 足够，且优先于环境变量；
+`MEMHUB_ROOT` 只是 DSH root 为空时的旧兼容 fallback，DSH 有 root 时完全忽略它。
 
 ## 4. 回滚
 

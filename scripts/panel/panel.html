@@ -1501,10 +1501,11 @@ function SettingsPane({ active }) {
 
       <div className="card">
         <h3>其他工具</h3>
+        <div className="hint">DSH 里不需要 CLI：插件已内置 core，只要上面的 root 配好即可。只有独立 CLI/MCP 宿主才需要安装：</div>
+        <div className="cmdline"><code>npm i -g agent-memory-hub</code></div>
         <div className="cmdline"><code>memhub mcp --root ${info.root ?? '&lt;hub&gt;'}</code></div>
         <div className="cmdline"><code>memhub install claude-code --root ${info.root ?? '&lt;hub&gt;'}</code></div>
-        <div className="cmdline"><code>MEMHUB_ROOT=${info.root ?? '&lt;hub&gt;'}</code></div>
-        <div className="hint">迁移后把上述命令/变量里的旧路径替换成新路径。</div>
+        <div className="hint">不想全局安装可用 <code>npx agent-memory-hub ...</code>；不要设机器级 <code>MEMHUB_ROOT</code>，DSH 已用 root，其他工具优先每次带 <code>--root</code>。</div>
       </div>
     </div>`;
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { apply, name as adapterName } from '../../src/index.js'
 import { createHubContext, createTools } from '../../src/tools.js'
-import { initHub, listProposals } from 'agent-memory-hub'
+import { initHub, isHubInitialized, listProposals } from 'agent-memory-hub'
 import type { HostContext, ToolDefinition } from '../../src/host-types.js'
 
 interface RegisteredHost {
@@ -91,8 +91,19 @@ describe('DSH adapter registration', () => {
     expect(adapterName).toBe('agent-memory-hub-dsh')
   })
 
-  it('disables itself with a warning when the hub is not initialized', () => {
+  it('initializes an explicitly configured empty root and registers tools', () => {
     const root = mkdtempSync(join(tmpdir(), 'amh-dsh-empty-'))
+    process.chdir(root)
+    const host = mockHost()
+    apply(host.ctx, { root })
+    expect(isHubInitialized(root)).toBe(true)
+    expect(host.tools.has('memory_search')).toBe(true)
+    expect(host.logs.some((log) => log.includes('initialized a new hub'))).toBe(true)
+  })
+
+  it('disables itself when an explicit non-empty directory has no hub', () => {
+    const root = mkdtempSync(join(tmpdir(), 'amh-dsh-busy-'))
+    writeFileSync(join(root, 'keep.txt'), 'x')
     process.chdir(root)
     const host = mockHost()
     apply(host.ctx, { root })

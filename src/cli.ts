@@ -433,8 +433,8 @@ export function main(argv: string[]): number {
           ok: true,
           ...result,
           nextStep: args.move === true
-            ? `已迁移；把 DSH 插件配置的 root 设为 ${result.to}，其他工具更新 MEMHUB_ROOT / --root`
-            : `已复制并验证；把 DSH 插件配置的 root 设为 ${result.to}，确认无误后再删除旧目录 ${result.from}`,
+            ? `已迁移；把 DSH 插件配置的 root 设为 ${result.to}；其他工具用 --root 指向新目录（不要设全局 MEMHUB_ROOT）`
+            : `已复制并验证；把 DSH 插件配置的 root 设为 ${result.to}，其他工具用 --root 指向新目录；确认无误后再删除旧目录 ${result.from}`,
         }, true)
         return 0
       }

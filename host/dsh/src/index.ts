@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process'
+import { existsSync, readdirSync } from 'node:fs'
 import * as hub from 'agent-memory-hub'
 import z from '@deepseek-ai/schemastery'
 import { isAbsolute } from 'node:path'
@@ -331,7 +332,7 @@ async function loadPanelCapabilities(
  */
 export const Config = z.object({
   root: z.string()
-    .description('记忆根目录（绝对路径）。留空 = $MEMHUB_ROOT 或当前工作目录；跨机器/迁移后请填固定路径，例如 D:\\mem\\my-hub')
+    .description('记忆根目录（绝对路径）。留空 = $MEMHUB_ROOT 或当前工作目录；跨机器/迁移后请填固定路径，例如 D:\\mem\\my-hub。目录不存在或为空时会自动初始化')
     .default(''),
   panelPort: z.number()
     .min(1)
@@ -355,8 +356,26 @@ export function apply(ctx: HostContext, config?: AdapterConfig): void {
     return
   }
   if (!hub.isHubInitialized(root)) {
+    // DSH-only installs may not have the `memhub` CLI on PATH. An explicitly
+    // configured absolute root is consent to create the hub template, but only
+    // when the target is missing or empty — never over existing files.
+    const explicitRoot = config?.root !== undefined && config.root !== ''
+    let empty = !existsSync(root)
+    if (!empty) {
+      try { empty = readdirSync(root).length === 0 } catch { empty = false }
+    }
+    if (explicitRoot && empty) {
+      try {
+        hub.initHub(root)
+        ctx.logger?.info(`agent-memory-hub-dsh: initialized a new hub at ${root} (explicit root)`)
+      } catch (error) {
+        ctx.logger?.warn(`agent-memory-hub-dsh: failed to initialize hub at ${root}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+  if (!hub.isHubInitialized(root)) {
     ctx.logger?.warn(
-      `agent-memory-hub-dsh: hub not initialized at ${root} — memory tools disabled until \`memhub init --root ${root}\` runs`,
+      `agent-memory-hub-dsh: hub not initialized at ${root} — set root to an empty/absolute directory in DSH Settings → Plugins, or run \`memhub init --root ${root}\``,
     )
     return
   }
