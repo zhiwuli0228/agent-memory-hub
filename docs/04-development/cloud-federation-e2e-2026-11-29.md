@@ -116,6 +116,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bob-onboarding.ps
 
 然后运行 `verify-bob.ps1` 并把 `C:\memhub\bob\federation-evidence.json` 发回。
 
+**脚本预检**：在本机用临时 Bob key 完整跑过 onboarding + verify，得到
+`departmentVisible=true / teamHiddenWithoutFlag=true / teamVisibleWithFlag=true /
+alicePrivateHidden=true / centralHasNoPersonalState=true`，证明脚本本身可用。
+预检后临时 key、临时 hub 已清理，云端 `bob` 只保留用户的真实公钥。这只是
+脚本预检，**不能替代独立电脑的真实三节点证据**。
+
 
 ## 6. 结论
 
