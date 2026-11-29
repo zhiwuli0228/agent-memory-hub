@@ -53,9 +53,22 @@ description: 定时/批量把会话与事件流蒸馏成可复用的长期记忆
 | 通道 | 适用 | 调用 |
 | --- | --- | --- |
 | **`memory_distill` 工具**（首选） | DSH / MCP 会话；不需要 shell、不假设 `memhub` 在 PATH | `memory_distill({ action: "due" \| "start" \| "material" \| "curate" \| "finish" \| "fail" \| "status" \| "queue" \| "config" })` |
-| **`memhub` CLI** | 外部调度器（cron / CI / workflow 平台）或无工具面的宿主 | `memhub distill ...` / `memhub extract ...` / `memhub curate` |
+| **`memhub` CLI** | 外部调度器（multica / cron / CI / workflow 平台）或无工具面的宿主 | `memhub distill ...` / `memhub extract ...` / `memhub curate` / `memhub propose --input` |
+| **平台 prompt** | 平台只能注入一段 instruction、不能挂 skill/MCP | `memhub distill prompt` 生成自包含任务提示（配置已烘焙） |
 
 下文以工具动作为主；CLI 的等价子命令写在括号里。**不要**把 `<hub>` 当成代码仓——`memhub` 是包的 bin，不是 hub 根目录下的脚本。
+
+### 非 DSH 平台（multica / cron / CI）怎么跑
+
+DSH 只提供三件专属能力：schedule 触发、模型绑定（`agent.model.select`）、skill 注册。
+离开 DSH 后：
+
+1. **触发**：用平台自己的 cron/定时器。每次触发先跑 `memhub distill due`（退出码 0 才继续），或直接注入 `memhub distill prompt` 的输出。
+2. **模型**：平台提供；`config.model` 只作为运行记录（DSH 才绑定），不要因为没有 DSH 就空跑。
+3. **skill**：平台支持 skill 目录就挂载本文件；不支持就把 `memhub distill prompt` 的文本作为任务 instruction（它已包含核心规则）。
+4. **工具**：优先注册 `memhub mcp --root <hub>`（stdio），agent 用 `memory_distill` / `memory_propose`；没有 MCP 时用 CLI（第 4 步的 `memhub propose --input` 写 pending）。
+5. **审批**：仍然是人在面板 127.0.0.1:7777「蒸馏审核」或 `memhub inbox approve`；平台 agent 绝不能批准。
+6. 若同一台机器也装了 DSH 宿主，设 `distillSchedule: false`，避免 DSH 与平台双触发。
 
 ## 执行流程
 
@@ -119,7 +132,7 @@ memory_distill({ action: "curate" })
 
 ### 第 4 步：提交提案
 
-**通过 MCP / DSH 的 `memory_propose` 提交**（CLI 没有 propose 命令），每条一次。必须带批次标识与证据：
+**通过 MCP / DSH 的 `memory_propose` 提交；没有 MCP 时用 CLI `memhub propose --input proposals.json`**（只写 pending，绝不入库）。每条一次，必须带批次标识与证据：
 
 ```
 memory_propose({
@@ -135,7 +148,25 @@ memory_propose({
 })
 ```
 
-`origin` 与 `originId` **任一缺失，提案就会落到日常收件箱而不是蒸馏审核队列** —— 这是最常见的接线错误。
+CLI 等价（`--input` 文件可以是单个对象、数组或 `{"proposals":[...]}`）：
+
+```json
+[{
+  "type": "knowledge",
+  "title": "...",
+  "summary": "...",
+  "body": "...",
+  "sourceRefs": ["note: <原文片段 ≤200 字>"],
+  "origin": "distill",
+  "originId": "RUN-xxxx"
+}]
+```
+
+```bash
+memhub propose --root <hub> --input proposals.json
+```
+
+`origin` 决定进哪个队列：缺失或不是 `"distill"` → 日常收件箱；`originId` 决定批次分组：缺失 → 核心**拒绝**（避免产生无法按批审核/回滚的 `(no-run)` 孤儿）。这是最常见的接线错误。
 
 若目标是修订既有条目而非新增，加 `supersedes: ["KNO-xxxxxx"]`，批准时会升版本而不是分裂成孪生条目。
 

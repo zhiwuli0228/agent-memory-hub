@@ -133,6 +133,7 @@ export {
   normalizeDistillConfig,
   onDistillConfigChanged,
   pendingDistillByRun,
+  portableDistillPrompt,
   readDistillConfig,
   readRun,
   startRunRecord,

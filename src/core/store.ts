@@ -593,6 +593,15 @@ export function createProposal(
     appendLedger: (root: string, record: LedgerRecord) => void
   },
 ): { id: string; path: string } {
+  // ADR-0031: a distill proposal without a batch id would still land in the
+  // distill queue but ungrouped (no run card, no rollback unit), so reject it
+  // at the single write path rather than letting each transport re-check.
+  if (input.origin === 'distill' && (input.originId === undefined || input.originId.trim() === '')) {
+    throw new HubError(
+      ErrorCode.E_VALIDATION,
+      'origin="distill" requires originId (RUN-xxxx) so the batch groups in the 蒸馏审核 queue',
+    )
+  }
   const ts = helpers.nowIsoValue ?? nowIso()
   // Same collision guard as knowledge ids: pending proposals pulled or
   // created earlier locally must never be re-minted.

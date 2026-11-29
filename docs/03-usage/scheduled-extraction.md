@@ -47,8 +47,8 @@ memhub sync pull  --root $hub
 memhub extract material --root $hub > material.json
 
 # 3. workflow agent 读 material.json 做通用化萃取
-#    → 每条结论调用 memory_propose（DSH / MCP 工具；重萃取加 supersedes）
-#    （这一步由你的 agent 平台执行，模型由平台提供；CLI 没有 propose 命令）
+#    → 每条结论调用 memory_propose（DSH / MCP 工具）或 memhub propose --input（无 MCP）
+#    （这一步由你的 agent 平台执行，模型由平台提供）
 #    → 先跑 memhub curate 看 duplicate/merge/aging，决定 supersedes 还是新条目
 
 # 4. 人工批准（本地闸门）
@@ -102,9 +102,15 @@ memhub distill due --root $hub --json
 # 退出码 0 才跑：
 memhub distill run start --root $hub --run-id $runId --trigger schedule
 memhub extract material --root $hub > material.json
-# … agent 读 material.json，逐条 memory_propose（MCP）…
+memhub curate --root $hub
+# … agent 读 material.json，写 proposals.json（origin=distill + originId）…
+memhub propose --root $hub --input proposals.json   # 只写 pending，绝不入库
 memhub distill run finish --root $hub --run-id $runId --counts '{...}'
 ```
+
+平台只能注入一段 instruction 时，用 `memhub distill prompt --root $hub` 生成自包含任务提示
+（配置/范围/阈值已烘焙，含 MCP + CLI 两条通道）。完整接入指南见
+[portable-scheduler.md](portable-scheduler.md)（multica / cron / CI）。
 
 `memhub distill status` 给出下次触发、上次运行、队列深度、连续零产出；`memhub distill queue` 按 run 分组列出待审批次。
 
@@ -126,7 +132,8 @@ node C:\path\to\memhub extract material --root C:\mem\my-hub
 1. **定时触发器**：每天一次，选自己的电脑作为执行机
 2. **Agent 步骤**：执行 `memhub extract material --root <hub>`，读 JSON，
    按 instruction 萃取（通用化改写、supersedes 重萃取），逐条
-   `memory_propose`（MCP 工具；CLI 没有 propose）
+   `memory_propose`（MCP）或写成 `proposals.json` 后
+   `memhub propose --root <hub> --input proposals.json`（无 MCP 时；仍只写 pending）
 3. **通知步骤**：推送"本轮萃取 N 条，待批准"到你常用的 IM
 4. **人工步骤**：你打开本地控制台批准
 5. **收尾步骤**：`memhub validate` → `memhub sync push --branch <名字>`
@@ -157,7 +164,8 @@ memhub validate --root <checked-out-hub>
 |---|---|
 | `memhub extract material [--since]` | 萃取原料（喂给任意平台的 agent）|
 | `memhub extract done [--since iso]` | 推进萃取水位线（ADR-0011 模式）|
-| `memory_propose`（MCP/DSH 工具） | agent 提案（绝不直接写 knowledge/；CLI 没有 propose）|
+| `memory_propose`（MCP/DSH）或 `memhub propose --input` | agent 提案（绝不直接写 knowledge/；只写 pending）|
+| `memhub distill prompt` | 给非 DSH 平台的自包含任务 instruction |
 | `memhub curate` | 查重/合并/老化预检（阈值读蒸馏配置）|
 | `memhub distill status/due` | 调度状态 / 是否该跑（退出码 0=该跑）|
 | `memhub distill run start/finish/fail` | 批次身份与收尾（finish 推进水位）|

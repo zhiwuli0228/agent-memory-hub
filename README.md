@@ -23,6 +23,8 @@ install_bundle dsh-agent-memory-hub
 
 Tool surface: 9 `memory_*` tools (search / get / status / propose / preflight / cite / close-task / dejavu / distill). Runtime is **zero-network** — a dead remote never degrades your host. Details: [host/dsh/README.md](host/dsh/README.md) · [部署对接指南](docs/03-usage/memory-hub-deployment.md).
 
+**Not on DSH?** The same batch runs on multica / cron / CI through `memhub mcp` or `memhub distill prompt` — see [portable-scheduler.md](docs/03-usage/portable-scheduler.md).
+
 **CLI / MCP server** (Claude Code, OpenCode, Codex, gemini-cli, any MCP host):
 
 ```sh
@@ -30,6 +32,8 @@ npm i -g agent-memory-hub
 memhub mcp --root <hub>       # register in any MCP client
 memhub extract material       # scheduled-extraction material for any workflow platform
 memhub distill due            # exit 0 when a scheduled distillation run is owed
+memhub distill prompt         # self-contained task prompt for multica / cron / CI
+memhub propose --input p.json # create PENDING candidates (no MCP required; never commits)
 memhub publish                # publish approved entries to your team's memory-hub API (ADR-0015)
 ```
 

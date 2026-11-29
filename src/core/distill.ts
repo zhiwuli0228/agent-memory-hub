@@ -605,6 +605,75 @@ export function computeDistillStatus(
   return { config, nextAt, due, reasons, lastRun: lastCompleted, inflight: inflightRun, zeroOutputStreak, queueDepth, newEventCount }
 }
 
+// ── portable prompt: run the same batch from ANY agent platform ───────────
+
+/**
+ * A self-contained task prompt for schedulers that are NOT DSH (multica,
+ * cron+agent, CI, a workflow platform). It names both execution channels —
+ * MCP tools and the `memhub` CLI — so the platform only has to supply a model
+ * and a trigger. DSH-specific pieces (schedule service, model binding, skill
+ * registry) are explicitly out of scope; the platform owns them.
+ */
+export function portableDistillPrompt(
+  root: string,
+  config: DistillConfig,
+  options: { cliPath?: string; workspace?: string } = {},
+): string {
+  const model = config.model !== null
+    ? `${config.model.provider}/${config.model.model}${config.model.reasoningEffort !== undefined ? ` @${config.model.reasoningEffort}` : ''}（DSH 会绑定；其他平台忽略，由平台提供模型，只把它记进 run meta）`
+    : '由你的平台提供（hub 不持有模型）'
+  const scope = [
+    `destination=${config.scope.destination}${config.scope.domainId !== undefined ? ` (${config.scope.domainId})` : ''}`,
+    config.scope.types.length > 0 ? `types=${config.scope.types.join(',')}` : 'types=all',
+    config.scope.includeTags.length > 0 ? `includeTags=${config.scope.includeTags.join(',')}` : '',
+    config.scope.excludeTags.length > 0 ? `excludeTags=${config.scope.excludeTags.join(',')}` : '',
+  ].filter((s) => s !== '').join('；')
+  const cli = options.cliPath !== undefined && options.cliPath !== ''
+    ? `node ${JSON.stringify(options.cliPath)}`
+    : 'memhub'
+  const workspace = options.workspace !== undefined && options.workspace !== '' ? options.workspace : undefined
+  const wsFlag = workspace !== undefined ? ` --workspace ${JSON.stringify(workspace)}` : ''
+  const rootArg = `--root ${JSON.stringify(root)}${wsFlag}`
+
+  return [
+    '[memhub 定时蒸馏任务 · 任意平台版]',
+    `Hub 根目录：${root}`,
+    `工作区身份：${workspace ?? '由 MCP/CLI 的启动目录决定（cwd 是项目根时正确；否则请传 --workspace）'}`,
+    `调度：${config.schedule.mode} ${config.schedule.at ?? ''} ${config.schedule.timezone}`,
+    `模型：${model}`,
+    `范围：${scope}`,
+    `窗口：最近 ${config.window.maxHours} 小时 / 最多 ${config.window.maxEvents} 个事件；单轮最多 ${config.batch.maxCandidates} 条候选；每条至少 ${config.thresholds.minEvidenceRefs} 条证据`,
+    `阈值：duplicate=${config.thresholds.duplicateSimilarity}、merge=${config.thresholds.mergeSimilarity}、aging=${config.thresholds.agingDays} 天、minEvents=${config.thresholds.minEvents}、queuePressure=${config.thresholds.queuePressure}`,
+    '',
+    '执行通道（任选其一；有 MCP 时优先 A）：',
+    `A. MCP：把 \`memhub mcp --root ${JSON.stringify(root)}${wsFlag}\` 注册为 stdio MCP server；工具：memory_distill / memory_propose / memory_search / memory_get / memory_cite / memory_close_task。`,
+    `B. Shell：\`${cli}\`（CLI 已内置同样的语义；所有命令加 ${rootArg}）。`,
+    '',
+    '步骤：',
+    '1. 判断该不该跑：memory_distill({action:"due"}) 或 `' + cli + ' distill due ' + rootArg + '`。due=false 时用一句话说明原因并结束，不要空跑。',
+    '2. 开批次：memory_distill({action:"start", trigger:"schedule"}) 或 `' + cli + ' distill run start --run-id <RUN-id> --trigger schedule ' + rootArg + '`。',
+    '3. 取材料：memory_distill({action:"material"}) 或 `' + cli + ' extract material ' + rootArg + '`。',
+    '4. 整理预检：memory_distill({action:"curate"}) 或 `' + cli + ' curate ' + rootArg + '`。',
+    '5. 按下面的规则提取，逐条提交候选：memory_propose({...}) 或 `' + cli + ' propose ' + rootArg + ' --input proposals.json`。每条必须带 origin="distill"、originId=<RUN-id>、sourceRefs（含 ≤200 字原文证据）；重复/再萃取用 supersedes。',
+    '6. 收尾：memory_distill({action:"finish", runId, counts:{...}}) 或 `' + cli + ' distill run finish --run-id <RUN-id> --counts \'{...}\' ' + rootArg + '`；失败用 fail，**不要** finish。',
+    '7. 向用户汇报：runId、扫描事件数、提案数、自检丢弃数、当前审核队列深度。',
+    '',
+    '提取规则（与 skills/memory-distill/SKILL.md 一致的核心）：',
+    '- 一条一结论，句句自含：前提 → 对象 → 结论 → 代价；不要只写名词短语。',
+    '- 负向清单优先：不抽可从代码/文档直接推导的、一次性的临时状态、敏感信息、无证据的推测、已存在的条目。',
+    '- 证据必须可追溯：引用原文片段（≤200 字），不是模型自述。',
+    '- 去环境细节：具体参数→占位符，per-env 细节单独章节。',
+    '- 宁少勿滥：候选数不超过单轮上限；审核疲劳在 20 条后开始。',
+    '- 类型决定审核等级：decision/constraint/api-catalog 逐条，其余可批量。',
+    '',
+    '硬约束：',
+    '- **绝不**调用 memory_commit / `memhub inbox approve` / 直接写 knowledge/；批准只能由人在面板「蒸馏审核」（127.0.0.1:7777）或 `memhub inbox approve` 完成。',
+    '- **不要**运行 `extract done`（finish 已负责推进水位；擅自推进会丢事件）。',
+    '- 零产出就如实说「本轮无新增知识」，不要编造条目；连续零产出是需要排查的信号。',
+    '- 平台没有 MCP 时，用 CLI 的 propose 写 pending：候选仍是 pending，不是入库。',
+  ].join('\n')
+}
+
 // ── run lifecycle helpers (shared by CLI, panel API and MCP tool) ─────────
 
 export interface StartRunOptions {

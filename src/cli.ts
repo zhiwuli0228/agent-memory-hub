@@ -11,7 +11,7 @@ import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } f
 import { acquireLock, assertFencing, lockInfo, releaseLock } from './core/lock.js'
 import { registerWorkspace, resolveWorkspace } from './core/registry.js'
 import { buildIndex, emptyMetrics, search } from './core/search.js'
-import { commitKnowledge, commitProposal, getEntry, listEntries, listProposals } from './core/store.js'
+import { commitKnowledge, commitProposal, createProposal, getEntry, listEntries, listProposals } from './core/store.js'
 import { splitFrontmatter } from './core/frontmatter.js'
 import { analyzeCurate } from './core/curate.js'
 import { validateHub } from './core/validate.js'
@@ -31,6 +31,7 @@ import {
   finishRunRecord,
   listRuns,
   pendingDistillByRun,
+  portableDistillPrompt,
   readDistillConfig,
   readRun,
   startRunRecord,
@@ -78,6 +79,8 @@ interface CliArgs {
   error?: string
   /** distill config: inline JSON patch */
   set?: string
+  /** propose: JSON file with one proposal or an array of them */
+  input?: string
 }
 
 /** Recursive directory collector (titleCache mtime bump after pull). */
@@ -291,6 +294,10 @@ function parseArgs(argv: string[]): CliArgs {
         break
       case '--set':
         args.set = argv[i + 1]
+        i += 1
+        break
+      case '--input':
+        args.input = argv[i + 1]
         i += 1
         break
       default:
@@ -539,6 +546,95 @@ export function main(argv: string[]): number {
           releaseLock(root, acquired.lock?.token ?? '')
         }
       }
+      case 'propose': {
+        // Portable propose channel (ADR-0011/0031): a scheduler platform that
+        // has a model but no MCP can still create PENDING candidates. This is
+        // explicitly NOT an approval path — nothing lands in knowledge/.
+        const root = requireHub(args)
+        if (args.input === undefined || args.input === '') {
+          throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub propose --root <hub> --input <proposals.json> [--workspace id]\n  JSON: one proposal object, an array, or {"proposals":[...]}; origin="distill" requires originId')
+        }
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(readFileSync(resolve(args.input), 'utf8'))
+        } catch (error) {
+          throw new HubError(ErrorCode.E_VALIDATION, `cannot read proposal JSON: ${error instanceof Error ? error.message : String(error)}`, { input: args.input })
+        }
+        const items: unknown[] = Array.isArray(parsed)
+          ? parsed
+          : typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as { proposals?: unknown[] }).proposals)
+            ? ((parsed as { proposals: unknown[] }).proposals)
+            : [parsed]
+        const allowed = new Set(['decision', 'constraint', 'knowledge', 'api-catalog', 'process', 'open-questions', 'runtime-base', 'playbooks', 'assets'])
+        const workspace = resolveWorkspace(process.cwd(), args.workspace)
+        const acquired = acquireLock(root)
+        if (!acquired.ok) throw new HubError(ErrorCode.E_READONLY, 'another writer holds the lease', { holder: acquired.holder })
+        const token = acquired.lock?.token ?? ''
+        const results: Array<Record<string, unknown>> = []
+        try {
+          assertFencing(root, token)
+          for (const [index, raw] of items.entries()) {
+            try {
+              if (typeof raw !== 'object' || raw === null) throw new HubError(ErrorCode.E_VALIDATION, `proposal[${index}] must be an object`)
+              const item = raw as Record<string, unknown>
+              const type = String(item['type'] ?? '')
+              if (!allowed.has(type)) throw new HubError(ErrorCode.E_VALIDATION, `proposal[${index}] has invalid type ${JSON.stringify(type)}`)
+              const title = String(item['title'] ?? '').trim()
+              const summary = String(item['summary'] ?? '').trim()
+              const body = String(item['body'] ?? '').trim()
+              if (title === '' || summary === '' || body === '') {
+                throw new HubError(ErrorCode.E_VALIDATION, `proposal[${index}] requires non-empty title, summary and body`)
+              }
+              const origin = typeof item['origin'] === 'string' && item['origin'] !== '' ? item['origin'] : undefined
+              const originId = typeof item['originId'] === 'string' && item['originId'] !== '' ? item['originId'] : undefined
+              if (origin === 'distill' && originId === undefined) {
+                throw new HubError(ErrorCode.E_VALIDATION, `proposal[${index}] origin="distill" requires originId (RUN-xxxx) so the batch groups in 蒸馏审核`)
+              }
+              const sourceRefs = Array.isArray(item['sourceRefs']) ? (item['sourceRefs'] as unknown[]).map(String) : []
+              const tags = Array.isArray(item['tags']) ? (item['tags'] as unknown[]).map(String) : []
+              const supersedes = Array.isArray(item['supersedes']) ? (item['supersedes'] as unknown[]).map(String) : []
+              const team = typeof item['team'] === 'string' && item['team'] !== '' ? item['team'] : (args.team ?? '')
+              const isPrivate = item['private'] === true
+              if (isPrivate) {
+                const committed = commitKnowledge(root, {
+                  type: type as Parameters<typeof commitKnowledge>[1]['type'],
+                  title,
+                  summary,
+                  scope: { level: 'private' },
+                  tags,
+                  body,
+                  sourceRefs,
+                  actor: 'model',
+                }, { readSequences, writeSequences, appendLedger: (r, record) => appendLedger(ledgerPath(r), record) })
+                results.push({ index, knowledgeId: committed.id, scope: 'private', path: committed.path })
+                continue
+              }
+              const proposal = createProposal(root, {
+                type: type as Parameters<typeof createProposal>[1]['type'],
+                title,
+                summary,
+                scope: team !== '' ? { level: 'domain', domainId: team } : { level: 'project', workspaceId: workspace.workspaceId },
+                tags,
+                body,
+                sourceRefs,
+                ...(supersedes.length > 0 ? { supersedes } : {}),
+                ...(origin !== undefined ? { origin } : {}),
+                ...(originId !== undefined ? { originId } : {}),
+                actor: 'model',
+              }, { readSequences, writeSequences, appendLedger: (r, record) => appendLedger(ledgerPath(r), record) })
+              results.push({ index, proposalId: proposal.id, path: proposal.path, scope: team !== '' ? `team:${team}` : `project:${workspace.workspaceId}` })
+            } catch (error) {
+              results.push({ index, error: error instanceof Error ? error.message : String(error) })
+            }
+          }
+          const failed = results.filter((r) => r['error'] !== undefined)
+          const single = results.length === 1 && results[0] !== undefined && !Array.isArray(parsed)
+          out(single ? results[0] : { proposed: results.length - failed.length, failed: failed.length, results }, true)
+          return failed.length === 0 ? 0 : 1
+        } finally {
+          releaseLock(root, token)
+        }
+      }
       case 'tools': {
         out(Object.keys(TOOLS), true)
         return 0
@@ -678,6 +774,33 @@ export function main(argv: string[]): number {
           out(readDistillConfig(root), true)
           return 0
         }
+        if (sub === 'prompt') {
+          // Portable task prompt for schedulers that are NOT DSH (multica /
+          // cron / CI / any workflow platform). Emits plain text by default so
+          // the platform can use it directly as the agent instruction.
+          const config = readDistillConfig(root)
+          const argv1 = process.argv[1]
+          const cliPath = argv1 !== undefined && /cli\.(?:js|ts|mjs)$/.test(argv1) ? argv1 : undefined
+          const prompt = portableDistillPrompt(root, config, {
+            ...(cliPath !== undefined ? { cliPath } : {}),
+            ...(args.workspace !== undefined ? { workspace: args.workspace } : {}),
+          })
+          if (args.json) {
+            out({
+              prompt,
+              config,
+              workspace: args.workspace ?? null,
+              channels: {
+                mcp: { command: 'memhub', args: ['mcp', '--root', root, ...(args.workspace !== undefined ? ['--workspace', args.workspace] : [])] },
+                cli: { command: cliPath !== undefined ? `node ${JSON.stringify(cliPath)}` : 'memhub', root, workspace: args.workspace ?? null },
+              },
+              skillFile: 'skills/memory-distill/SKILL.md',
+            }, true)
+          } else {
+            console.log(prompt)
+          }
+          return 0
+        }
         if (sub === 'queue') {
           closeReviewedRuns(root)
           const items = distillQueueItems()
@@ -737,7 +860,7 @@ export function main(argv: string[]): number {
         }
         throw new HubError(
           ErrorCode.E_VALIDATION,
-          'usage: memhub distill <status|due|config|run|queue>\n  status: config + next trigger + due + last run + queue depth\n  due:    exit 0 when a run is due\n  config: print (or --set <json> patch) the schedule\n  run:    start|finish|fail|list — give each extraction a run identity\n  queue:  distill-origin proposals grouped by run (the second review queue)',
+          'usage: memhub distill <status|due|config|prompt|run|queue>\n  status: config + next trigger + due + last run + queue depth\n  due:    exit 0 when a run is due\n  config: print (or --set <json> patch) the schedule\n  prompt: self-contained prompt for a non-DSH scheduler\n  run:    start|finish|fail|list — give each extraction a run identity\n  queue:  distill-origin proposals grouped by run (the second review queue)',
         )
       }
       case 'sync': {
@@ -1468,6 +1591,11 @@ function printHelp(): void {
   memhub inbox reject <id> [ids...]   reject without landing [--note text]
   memhub inbox approve <PRO-id>       human approval -> knowledge (ledgered)
   memhub inbox reject <PRO-id>        reject with optional --note
+  memhub propose --input <json>       create PENDING candidates from a JSON file
+                                      (one object / array / {"proposals":[...]}).
+                                      NEVER lands in knowledge/; the portable
+                                      channel for platforms without MCP.
+                                      origin="distill" requires originId.
   memhub validate                     extraction validation over knowledge/ + pending/
                                       (exit 1 on errors — usable as CI gate)
   memhub extract material [--since]   extraction material since the watermark (JSON for
@@ -1495,6 +1623,9 @@ function printHelp(): void {
                                       (schedule / model / scope / thresholds)
   memhub distill config --set <json>  patch the config (structured object, never a
                                       cron string; merges over defaults)
+  memhub distill prompt               print a self-contained task prompt for a
+                                      NON-DSH scheduler (multica / cron / CI):
+                                      MCP + CLI channels, config baked in
   memhub hub <push|pull> --remote <central-serve-url> [--since iso]
                                       ADR-0012 hub-to-hub sync: push local approved entries
                                       as central proposals (central inbox = review gate);
