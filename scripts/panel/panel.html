@@ -1096,7 +1096,7 @@ function DistillPane() {
 const RISK_TYPES = new Set(['decision', 'constraint', 'api-catalog', 'process']);
 const RISK_LABEL = { decision: '决策', constraint: '约束', 'api-catalog': 'API 目录', process: '流程' };
 
-function DistillReviewPane({ navCount }) {
+function DistillReviewPane({ navCount, active }) {
   const [state, setState] = useState({ loading: true, err: null, total: 0, batches: [] });
   const [selected, setSelected] = useState(() => new Set());
   const [expanded, setExpanded] = useState(() => new Set());
@@ -1125,6 +1125,7 @@ function DistillReviewPane({ navCount }) {
     setSelected((prev) => { const next = new Set([...prev].filter((id) => live.has(id))); return next.size === prev.size ? prev : next; });
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
   useEffect(() => { if (navCount) navCount(state.total); }, [state.total]);
 
   const toggle = (id) => setSelected((prev) => {
@@ -1342,7 +1343,7 @@ function DistillReviewPane({ navCount }) {
 }
 
 // ---- 待确认（deferred，参考材料而非知识）-----------------------------------
-function DeferredPane({ navCount }) {
+function DeferredPane({ navCount, active }) {
   const [state, setState] = useState({ loading: true, err: null, items: [] });
   const [retireSources, setRetireSources] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -1363,6 +1364,7 @@ function DeferredPane({ navCount }) {
     setState({ loading: false, err: null, items });
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
   useEffect(() => { if (navCount) navCount(state.items.length); }, [state.items.length, navCount]);
 
   const act = async (id, action) => {
@@ -1438,26 +1440,25 @@ function App() {
   const [deferredCount, setDeferredCount] = useState(null);
   const [status, setStatus] = useState(null);
 
+  const refreshCounts = useCallback(async () => {
+    const r = await j('/api/inbox');
+    if (!r.ok) return;
+    const q = r.data?.queues ?? {};
+    setPendingCount(q.inbox ?? 0);
+    setDistillCount(q.distill ?? 0);
+    setDeferredCount(q.deferred ?? 0);
+  }, []);
+
   useEffect(() => {
     j('/api/status').then((r) => { if (r.ok) setStatus(r.data); });
-    j('/api/inbox').then((r) => {
-      if (!r.ok) return;
-      const q = r.data?.queues ?? {};
-      setPendingCount(q.inbox ?? 0);
-      setDistillCount(q.distill ?? 0);
-      setDeferredCount(q.deferred ?? 0);
-    });
-    const timer = setInterval(() => {
-      j('/api/inbox').then((r) => {
-        if (!r.ok) return;
-        const q = r.data?.queues ?? {};
-        setPendingCount(q.inbox ?? 0);
-        setDistillCount(q.distill ?? 0);
-        setDeferredCount(q.deferred ?? 0);
-      });
-    }, 15000);
+    refreshCounts();
+    const timer = setInterval(refreshCounts, 15000);
     return () => clearInterval(timer);
-  }, []);
+  }, [refreshCounts]);
+
+  // A tab can change data on another tab (approve/reject/defer); refresh the
+  // counts as soon as the reviewer switches, not 15 seconds later.
+  useEffect(() => { void refreshCounts(); }, [tab, refreshCounts]);
 
   const statusText = status
     ? (status.workspace ? status.workspace.workspaceId + (status.workspace.exact ? '' : ' (synthetic)') : '?') +
@@ -1493,8 +1494,8 @@ function App() {
       <main>
         <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}><${MemoryPane} navCount=${setPendingCount} /></div>
         <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
-        <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} navCount=${setDistillCount} /></div>
-        <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} navCount=${setDeferredCount} /></div>
+        <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} active=${tab === 'review'} navCount=${setDistillCount} /></div>
+        <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} active=${tab === 'deferred'} navCount=${setDeferredCount} /></div>
         <div className=${'tabpane ' + (tab === 'audit' ? 'active' : '')}><${AuditPane} /></div>
       </main>
     </div>`;
