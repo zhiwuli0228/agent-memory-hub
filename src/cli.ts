@@ -118,10 +118,10 @@ function* walkDirsHub(base: string): Generator<string> {
   }
 }
 
-/** ADR-0024 personal tier: every user gets ONE private cloud repo mirroring
- * their whole hub (including knowledge-private/) via a SECOND git dir in the
- * same work tree (.git-personal — separate index, own excludes without the
- * knowledge-private ignore). Never touches the central remote. */
+/** ADR-0024 personal tier: every user gets ONE private cloud repo. It carries
+ * ONLY `knowledge-private/` — shared team/department knowledge already travels
+ * through the central git repo; mirroring `knowledge/` here duplicated it and
+ * made a fresh machine's local shared history unrelated to the personal repo. */
 /** Make sure the main `knowledge/` repo never commits personalCommand's own
  * `.git-personal` directory. Older hubs predate the template line; `personal
  * init/sync` upgrades them in place before any git add. */
@@ -139,6 +139,16 @@ function ensurePersonalIgnored(root: string): void {
   }
 }
 
+/** The personal mirror carries private memory only; shared knowledge follows
+ * the central repo. Rewritten on every personal init/sync so an older mirror
+ * that included knowledge/ stops adding it. */
+function ensurePersonalExcludes(root: string): void {
+  const personalDir = join(root, '.git-personal')
+  if (!existsSync(personalDir)) return
+  mkdirSync(join(personalDir, 'info'), { recursive: true })
+  writeFileSync(join(personalDir, 'info', 'exclude'), ['knowledge/', 'records/', 'index/', 'pending/', 'history/', 'journal/', 'hub.yaml', 'MEMORY-HUB.md', '.git', '.git-personal', '.gitignore', '.DS_Store', 'Thumbs.db', ''].join('\n'))
+}
+
 export function personalCommand(root: string, sub: string, remote?: string): { ok: boolean; [key: string]: unknown } {
   const personalDir = join(root, '.git-personal')
   const gd = ['--git-dir', personalDir, '--work-tree', root]
@@ -149,6 +159,7 @@ export function personalCommand(root: string, sub: string, remote?: string): { o
       const init = git(root, [...gd, 'init', '-b', 'personal'])
       if (!init.ok) return { ok: false, error: init.output }
     }
+    ensurePersonalExcludes(root)
     const hasRemote = git(root, [...gd, 'remote', 'get-url', 'personal'])
     if (!hasRemote.ok) git(root, [...gd, 'remote', 'add', 'personal', remote])
     // CI runners / fresh machines have no global git identity — the personal
@@ -156,10 +167,6 @@ export function personalCommand(root: string, sub: string, remote?: string): { o
     // ONLY when none exists (a real configured identity is never clobbered).
     if (!git(root, [...gd, 'config', 'user.email']).ok) git(root, [...gd, 'config', 'user.email', 'memhub-personal@local'])
     if (!git(root, [...gd, 'config', 'user.name']).ok) git(root, [...gd, 'config', 'user.name', 'memhub-personal'])
-    // Own excludes = the hub template MINUS knowledge-private (it must travel).
-    const exclDir = join(personalDir, 'info')
-    mkdirSync(exclDir, { recursive: true })
-    writeFileSync(join(exclDir, 'exclude'), ['records/', 'index/', 'pending/', 'history/', 'journal/', 'hub.yaml', 'MEMORY-HUB.md', '.git', '.git-personal', '.gitignore', '.DS_Store', 'Thumbs.db', ''].join('\n'))
     const configPath = join(root, 'hub.yaml')
     const existing = existsSync(configPath) ? readFileSync(configPath, 'utf8').replace(/personal-remote:.*\n?/g, '').trimEnd() + '\n' : ''
     atomicWrite(configPath, `${existing}personal-remote: ${remote}\n`)
@@ -167,6 +174,7 @@ export function personalCommand(root: string, sub: string, remote?: string): { o
   }
   if (sub === 'sync') {
     if (!existsSync(personalDir)) return { ok: false, error: 'not configured — run: memhub personal init --remote <url>' }
+    ensurePersonalExcludes(root)
     // F02: two machines alternating `personal sync` must converge on ONE
     // dataset WITHOUT silent overwrites. Merge semantics, never
     // checkout-overwrite:
@@ -204,6 +212,10 @@ export function personalCommand(root: string, sub: string, remote?: string): { o
     // travel. Force-add it on top of the normal add.
     if (existsSync(join(root, 'knowledge-private'))) git(root, [...gd, 'add', '-f', 'knowledge-private'])
     const commit = git(root, [...gd, 'commit', '-m', `personal snapshot ${new Date().toISOString()}`])
+    // A brand-new account with no private entries has no commit to push.
+    if (!git(root, [...gd, 'rev-parse', 'HEAD']).ok) {
+      return { ok: true, committed: 'nothing new', pushed: 'nothing', note: 'personal mirror is empty (no private entries yet)' }
+    }
     const push = git(root, [...gd, 'push', '-u', 'personal', 'personal'])
     if (push.ok) {
       // Bump dir mtimes so the titleCache (dir-mtime stamp) sees the

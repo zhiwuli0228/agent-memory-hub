@@ -96,6 +96,33 @@ describe('single central repo federation', () => {
     expect(body.counts.department).toBe(1)
   })
 
+  it('a fresh personal mirror with no private entries syncs without a commit', () => {
+    const root = hub()
+    const personal = bare('personal-empty')
+    expect(personalCommand(root, 'init', personal).ok).toBe(true)
+    const synced = personalCommand(root, 'sync')
+    expect(synced.ok).toBe(true)
+    expect(synced.pushed).toBe('nothing')
+  })
+
+  it('personal mirror carries private knowledge only, never shared layers', () => {
+    const root = hub()
+    const personal = bare('personal-only')
+    expect(personalCommand(root, 'init', personal).ok).toBe(true)
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Shared', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['note:s'], actor: 'human',
+    }, helpers())
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Private', summary: 's', scope: { level: 'private' }, tags: [], body: 'b', sourceRefs: ['note:p'], actor: 'human',
+    }, helpers())
+    const personalSync = personalCommand(root, 'sync')
+    if (!personalSync.ok) throw new Error(JSON.stringify(personalSync))
+    expect(personalSync.ok).toBe(true)
+    const tree = spawnSync('git', ['--git-dir', personal, 'ls-tree', '-r', '--name-only', 'personal'], { encoding: 'utf8' }).stdout
+    expect(tree).toContain('knowledge-private/knowledge/')
+    expect(tree).not.toContain('knowledge/department/')
+  })
+
   it('department proposals land in the department layer', () => {
     const root = hub()
     const input = join(root, 'dept.json')

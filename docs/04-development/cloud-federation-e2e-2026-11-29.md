@@ -116,12 +116,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bob-onboarding.ps
 
 然后运行 `verify-bob.ps1` 并把 `C:\memhub\bob\federation-evidence.json` 发回。
 
+**第二次脚本预检（通过）**：reset Bob 个人仓后完整重跑 onboarding + verify：
+`counts={personal:0,team:2,department:1}`，部门可见、团队默认隐藏、`--team` 可见、
+私有不可见、central 干净。预检后临时 key/hub 已清理，云端 `bob` 只保留用户真实公钥。
+
+**个人仓语义修正**：personal mirror 之前把共享 `knowledge/` 也提交，导致新机器
+“本地共享历史与个人仓历史无关”而 merge 失败。现在 personal 仓只携带
+`knowledge-private/`；共享层走 central。旧个人仓需要重置/迁移（测试 Bob 个人仓已重置）。
+
 **第一次真实 Bob 证据（失败）**：独立电脑回传
 `federation-evidence.json`（保存为 [federation-evidence-bob-20261129.json](federation-evidence-bob-20261129.json)）：
 remotes 已写入，但 `counts` 全 0、`departmentVisible=false`、
 `teamVisibleWithFlag=false`。说明 onboarding 在 `sync pull`/`personal sync` 失败后仍继续
-（旧脚本未检查退出码）。已修 onboarding 为 fail-fast，并新增
-`diagnose-bob.ps1` 采集 ssh/git/sync 输出；需要用户在其电脑重跑诊断。
+（旧脚本未检查退出码）。已修 onboarding 为 fail-fast，并修正 SSH HostKeyAlias
+（scp 用 IP、git 用 alias 导致 host key 校验失败的可能）与 personal 仓共享层污染。
+
 
 **脚本预检**：在本机用临时 Bob key 完整跑过 onboarding + verify，得到
 `departmentVisible=true / teamHiddenWithoutFlag=true / teamVisibleWithFlag=true /
@@ -135,6 +144,7 @@ alicePrivateHidden=true / centralHasNoPersonalState=true`，证明脚本本身�
 - **单中心 + 每人个人仓**的三级链路已在云服 + 本机跑通；
 - 团队层可见性（默认不可见、`--team` 可见）与个人层物理隔离通过；
 - 双仓方案被证伪并记录在 ADR-0034；
-- 测试：core 257、host 26；
+- 测试：core 259、host 26；
 - 独立电脑是剩余验收项，不能宣称三机全部完成。
+
 
