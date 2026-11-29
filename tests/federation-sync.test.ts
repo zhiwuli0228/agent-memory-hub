@@ -10,6 +10,7 @@ import { main } from '../src/cli.js'
 import { syncCommand } from '../src/cli.js'
 import { personalCommand } from '../src/cli.js'
 import { createApiState, handleApi } from '../src/transport/server.js'
+import { federationStatus } from '../src/core/federation.js'
 import type { LedgerRecord } from '../src/core/ledger.js'
 
 function helpers() {
@@ -121,6 +122,18 @@ describe('single central repo federation', () => {
     const tree = spawnSync('git', ['--git-dir', personal, 'ls-tree', '-r', '--name-only', 'personal'], { encoding: 'utf8' }).stdout
     expect(tree).toContain('knowledge-private/knowledge/')
     expect(tree).not.toContain('knowledge/department/')
+  })
+
+  it('exposes remote URL, account and host for the three-tier panel', () => {
+    const root = hub()
+    expect(syncCommand(root, 'init', 'bob@example.com:/srv/memhub/central.git').ok).toBe(true)
+    const status = federationStatus(root)
+    expect(status.central.url).toBe('bob@example.com:/srv/memhub/central.git')
+    expect(status.central.scheme).toBe('ssh')
+    expect(status.central.account).toBe('bob')
+    expect(status.central.host).toBe('example.com')
+    expect(status.central.path).toBe('/srv/memhub/central.git')
+    expect(status.servers[0]?.accounts).toContain('bob')
   })
 
   it('department proposals land in the department layer', () => {

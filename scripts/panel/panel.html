@@ -258,6 +258,18 @@
   .toast.err { border-color: rgba(248, 81, 73, .5); color: var(--danger); }
   .toast.ok { border-color: rgba(63, 185, 80, .5); color: var(--ok); }
   .hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; line-height: 1.5; }
+  .fed-grid { display: grid; gap: 10px; margin-top: 12px; }
+  .fed-tier { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: rgba(127,127,127,.04); }
+  .fed-tier .fed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .fed-tier .fed-head strong { font-size: 13px; }
+  .fed-tier .fed-badge { font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; }
+  .fed-tier .fed-url { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; margin: 7px 0; word-break: break-all; color: var(--text-dim); }
+  .fed-tier .fed-meta { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-faint); }
+  .fed-tier .fed-meta b { color: var(--text-dim); font-weight: 600; }
+  .fed-tier .fed-note { font-size: 11.5px; color: var(--text-faint); margin-top: 6px; line-height: 1.45; }
+  .fed-tier .copybtn { font-size: 11px; padding: 2px 7px; margin-left: auto; }
+  .fed-server { margin-top: 12px; padding: 9px 11px; border: 1px dashed var(--border); border-radius: 7px; font-size: 12px; color: var(--text-faint); line-height: 1.7; word-break: break-all; }
+  .fed-server code { color: var(--text-dim); }
   .cmdline { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: rgba(127,127,127,.10); border: 1px solid var(--border); border-radius: 5px; padding: 7px 9px; margin: 6px 0; overflow-wrap: anywhere; }
   .modalback { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; }
   .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; width: min(560px, 100%); box-shadow: 0 18px 50px rgba(0,0,0,.35); }
@@ -1471,9 +1483,27 @@ function SettingsPane({ active }) {
     setTimeout(() => { try { window.location.reload(); } catch {} }, 2500);
   };
 
+  const copyRemote = async (text, label) => {
+    if (!text) { toast(label + ' 未配置', 'err'); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(label + ' 地址已复制', 'ok');
+    } catch {
+      toast('复制失败，请手动选择地址', 'err');
+    }
+  };
+
   if (state.loading && state.info === null) return html`<${Loading} />`;
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
   const info = state.info ?? {};
+  const fed = federation ?? {};
+  const central = fed.central ?? {};
+  const personal = fed.personal ?? {};
+  const tiers = [
+    { key: 'personal', label: '个人层', badge: 'private', remote: personal, note: '只存 knowledge-private/；每台机器都用自己的个人仓，账号隔离。', write: '用户读写' },
+    { key: 'team', label: '团队层', badge: 'team', remote: central, note: '团队条目在中心仓 groups/<team>/；成员推分支，管理员合并 master。', write: '成员分支写 / 合并需管理员' },
+    { key: 'department', label: '部门层', badge: 'global', remote: central, note: '部门条目在中心仓 department/；全员可读，只有管理员可写。', write: '成员只读 / 管理员写' },
+  ];
 
   return html`
     <div>
@@ -1499,14 +1529,39 @@ function SettingsPane({ active }) {
       <div className="card">
         <h3>三级协同</h3>
         <div className="statline">
-          <span>个人 <b>${federation?.counts?.personal ?? 0}</b></span>
-          <span>团队 <b>${federation?.counts?.team ?? 0}</b></span>
-          <span>部门 <b>${federation?.counts?.department ?? 0}</b></span>
-          <span>项目 <b>${federation?.counts?.project ?? 0}</b></span>
+          <span>个人 <b>${fed.counts?.personal ?? 0}</b></span>
+          <span>团队 <b>${fed.counts?.team ?? 0}</b></span>
+          <span>部门 <b>${fed.counts?.department ?? 0}</b></span>
+          <span>项目 <b>${fed.counts?.project ?? 0}</b></span>
         </div>
-        <div className="path">中心仓：<code>${federation?.origin ?? '（未配置）'}</code></div>
-        <div className="path">个人仓：<code>${federation?.personalRemote ?? '（未配置）'}</code></div>
-        <div className="hint">个人只进个人仓；团队/部门进中心仓。团队默认不可见，检索时显式带 <code>--team &lt;id&gt;</code>；部门层由管理员维护。</div>
+        <div className="fed-grid">
+          ${tiers.map((tier) => {
+            const r = tier.remote ?? {};
+            const account = r.account ?? '（未解析到账号）';
+            return html`
+              <div className="fed-tier" key=${tier.key}>
+                <div className="fed-head">
+                  <strong>${tier.label}</strong>
+                  <span className="fed-badge">${tier.badge}</span>
+                  <button className="copybtn" onClick=${() => copyRemote(r.url, tier.label + '仓')}>复制地址</button>
+                </div>
+                <div className="fed-url">${r.url ?? '（未配置）'}</div>
+                <div className="fed-meta">
+                  <span>远程账号 <b>${account}</b></span>
+                  <span>服务器 <b>${r.host ?? '（未解析）'}${r.port ? ':' + r.port : ''}</b></span>
+                  <span>权限 <b>${tier.write}</b></span>
+                </div>
+                <div className="fed-note">${tier.note}</div>
+              </div>`;
+          })}
+        </div>
+        <div className="fed-server">
+          远程服务器：<code>${(fed.servers ?? []).map((s) => (s.host ?? '（未知）') + (s.port ? ':' + s.port : '')).join(' / ') || '（未配置）'}</code><br />
+          SSH 登录账号：<code>${(fed.servers ?? []).flatMap((s) => s.accounts ?? []).filter((v, i, a) => a.indexOf(v) === i).join(' / ') || '（未解析）'}</code>
+        </div>
+        ${fed.backupRemotes?.length ? html`
+          <div className="hint">其他 remote（备份/旧仓，不属于三层）：${fed.backupRemotes.map((r) => html`<code key=${r.name}>${r.name}=${r.url}</code>`)}</div>` : null}
+        <div className="hint">个人只进个人仓；团队/部门进中心仓。团队默认不可见，检索时显式带 <code>--team &lt;id&gt;</code>；部门层由管理员维护。地址和账号来自本地 <code>.git/config</code>、<code>hub.yaml</code> 与 <code>~/.ssh/config</code>，不会显示私钥。</div>
       </div>
 
       <div className="card">
