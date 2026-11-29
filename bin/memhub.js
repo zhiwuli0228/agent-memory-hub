@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// CJS launcher for the ESM CLI (ADR-0024): npm installs `bin` as a symlink.
-// When Node runs an ESM entry THROUGH a symlink, its relative imports
-// (`./core/...`) resolve against the symlink's directory and die silently
-// (exit 0, no output) on Linux. CJS module resolution uses realpath, so this
-// tiny launcher hands off to the real ESM entry with correct base paths.
-// Dynamic import (not require) keeps every Node version compatible.
-import('../dist/cli.js').catch((e) => {
+// Thin launcher for the ESM CLI. The CLI's entry guard only runs when
+// process.argv[1] is the real dist/cli.js (npm's bin shim invokes this file
+// instead), so point argv at the real module before importing it.
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const target = fileURLToPath(new URL('../dist/cli.js', import.meta.url))
+process.argv[1] = target
+import(pathToFileURL(target).href).catch((e) => {
   console.error(e)
   process.exit(1)
 })
