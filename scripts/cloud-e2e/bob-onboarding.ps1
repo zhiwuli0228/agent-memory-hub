@@ -18,14 +18,16 @@ foreach ($cmd in @('node', 'npm', 'git', 'ssh', 'scp')) {
   if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { throw "$cmd is not on PATH" }
 }
 
-# SSH alias used by git remotes (keeps the key out of every URL).
+# SSH alias used by git remotes (keeps the key out of every URL). HostKeyAlias
+# reuses the known_hosts entry created by the initial `scp bob@<ip>` probe;
+# without it git's alias is a different host key name and BatchMode fails with
+# "Host key verification failed" on a fresh machine.
 $config = Join-Path $env:USERPROFILE '.ssh\config'
 if (-not (Test-Path $config)) { New-Item -ItemType File -Path $config -Force | Out-Null }
 $text = Get-Content $config -Raw
-if ($text -notmatch '(?m)^Host memhub-bob$') {
-  $block = "`nHost memhub-bob`n  HostName $CloudHost`n  User bob`n  IdentityFile $($key -replace '\\','/')`n  IdentitiesOnly yes`n"
-  [System.IO.File]::WriteAllText($config, $text.TrimEnd() + $block, (New-Object System.Text.UTF8Encoding($false)))
-}
+$text = $text -replace '(?ms)^Host memhub-bob\n(?:  .*\n)*', ''
+$block = "`nHost memhub-bob`n  HostName $CloudHost`n  HostKeyAlias $CloudHost`n  User bob`n  IdentityFile $($key -replace '\\','/')`n  IdentitiesOnly yes`n"
+[System.IO.File]::WriteAllText($config, $text.TrimEnd() + $block, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host '== SSH check =='
 ssh -i $key -o BatchMode=yes -o IdentitiesOnly=yes bob@$CloudHost 'whoami; id' | Out-Host
