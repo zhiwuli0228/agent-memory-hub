@@ -4,6 +4,8 @@
 
 **🩹 迁移到「盘符根下的目录」三连修（2026-11-30，v0.1.73）**：用户报告「已经创建 `D:\memory`，迁移仍提示没有权限创建」。排除项：ACL 正常（`D:\memory` 继承 `Authenticated Users:(M)`），且迁移失败不留任何日志（plugin-operations 只有安装、hub 账本无 `hub.migrated`）→ 已修可诊断性。**真正是一串 Windows + Node 行为叠加**，逐层实测定位：① `dirname('D:\memory')` = `'D:\'`，`mkdirSync('D:\', {recursive:true})` 直接 `EPERM: operation not permitted, mkdir 'D:\'`（盘符根不可创建）——旧代码无条件 mkdir 父目录（0.1.72 修：父目录存在就跳过）；② 跨卷（C:→D:）`cpSync` 到**盘符根下**的目标（`D:\x.migrating-*`）报 `EPERM ... 函数不正确`，而同卷或复制进已存在的 `D:\memory` 子项正常（0.1.73 修：改为**逐项复制进目标目录**，不再用同级暂存目录）；③ 目标已存在（空）时不再删除重建，尊重用户创建的空目录，也避免 Explorer 占用导致 EPERM（0.1.70 起）。`EPERM/EACCES/EBUSY` 统一转为可执行提示。测试 +2（盘符根父目录、逐项复制无暂存残留），core 268 + host 26 全绿。**教训**：Windows 上「父目录已存在」不等于 mkdir 幂等成功；跨卷复制不要以盘符根下的新建目录为目标。
 
+**🧠 本地记忆分层 L1/L2/L3 + 本地优先缓存（2026-11-30，v0.1.75）**：本地检索始终只读本地 hub，离线可用；腾讯 Memory Hub/中心仓只做按需补充。条目 frontmatter 新增 `layer: L1/L2/L3`、`layer_role: atomic/scenario/core`，旧条目默认 L1；面板记忆库新增层过滤与详情层切换，切换会升版本并写账本；`memory_propose`（MCP/DSH）支持 `layer`。L0 原始对话不写 Markdown，只留 `source_refs`。说明：[memory-layers.md](../03-usage/memory-layers.md)。测试 core 274。
+
 **☁️ 腾讯 Memory Hub 管理入口（2026-11-30）**：管理入口是已运行的腾讯 Memory Hub Panel `http://43.138.213.197:8125/`（`tdai-memory-hub`，user_key 登录，用户/团队/角色/API Key）；中心仓 `/srv/memhub/central.git` 仍是 Git 数据层。此前误装的 Gitea/3000 已移除；面板 `central-web` 指向 8125。说明：[central-ui.md](../04-development/central-ui.md)。
 
 **☁️ 开发环境全量迁移到腾讯云三级仓（2026-11-30）**：本机 live hub 97 条 + 云端 `memory-hub` 3 条已迁入新 center；旧 3 条测试中心归档；云账号 `lizhiwu` 个人仓建立；本地 `origin=memhub-lizhiwu:/srv/memhub/central.git`、`personal=.../lizhiwu.git`、GitHub 旧 origin 改名 `backup`。中心 100 条，本机 100 accepted + 28 pending；云 3 条冲突 ID 重编号（`PRC-900001/2`、`DEC-900001`）。备份与完整记录见 [migration-2026-11-30.md](../04-development/migration-2026-11-30.md)。

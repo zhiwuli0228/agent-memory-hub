@@ -30,6 +30,7 @@ import { countLedgerEventsSince, readExtractState } from '../core/extract.js'
 import { analyzeCurate } from '../core/curate.js'
 import { federationStatus } from '../core/federation.js'
 import { configureFederation } from '../core/federation-config.js'
+import { isMemoryLayer, isMemoryRole, memoryLayer, memoryRole, roleForLayer } from '../core/layers.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 
 /**
@@ -362,6 +363,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
             title: p.frontmatter.title,
             summary: p.frontmatter.summary,
             tags: p.frontmatter.tags,
+            layer: memoryLayer(p.frontmatter),
+            layerRole: memoryRole(p.frontmatter),
             grade: gradeFor(p.frontmatter.type),
             sourceRefs: typeof p.frontmatter.extra['source_refs'] === 'string' ? p.frontmatter.extra['source_refs'] : '',
             supersedes: typeof p.frontmatter.extra['supersedes'] === 'string' ? p.frontmatter.extra['supersedes'] : null,
@@ -459,6 +462,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
             title: p.frontmatter.title,
             summary: p.frontmatter.summary,
             tags: p.frontmatter.tags,
+            layer: memoryLayer(p.frontmatter),
+            layerRole: memoryRole(p.frontmatter),
             domain: p.frontmatter.scope.level === 'domain' ? p.frontmatter.scope.domainId : null,
             grade: gradeFor(p.frontmatter.type),
             path: p.path,
@@ -607,6 +612,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           summary: e.frontmatter.summary,
           scope: e.frontmatter.scope,
           tags: e.frontmatter.tags,
+          layer: memoryLayer(e.frontmatter),
+          layerRole: memoryRole(e.frontmatter),
           updated: e.frontmatter.updated,
           path: e.path,
         }))
@@ -689,6 +696,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         frontmatter: entry.frontmatter,
         body: entry.body,
         path: entry.path,
+        layer: memoryLayer(entry.frontmatter),
+        layerRole: memoryRole(entry.frontmatter),
         derivedFrom: resolveSources(state.hubRoot, idList(entry.frontmatter.extra['derived_from'])),
       })
     }
@@ -734,6 +743,8 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       const summary = typeof body?.['summary'] === 'string' && body['summary'] !== '' ? body['summary'] : existing.frontmatter.summary
       const nextBody = typeof body?.['body'] === 'string' ? body['body'] : existing.body
       const tags = Array.isArray(body?.['tags']) ? (body?.['tags'] as string[]).map(String) : existing.frontmatter.tags
+      const requestedLayer = body?.['layer']
+      if (requestedLayer !== undefined && !isMemoryLayer(requestedLayer)) return bad(400, 'layer must be L1, L2 or L3')
       return withWriteLock(state.hubRoot, () => {
         const updated = commitKnowledge(
           state.hubRoot,
@@ -745,13 +756,14 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
             scope: existing.frontmatter.scope,
             tags,
             body: nextBody,
+            ...(requestedLayer !== undefined ? { extra: { layer: requestedLayer, layer_role: roleForLayer(requestedLayer) } } : {}),
             actor: 'panel',
           },
           { readSequences, writeSequences, appendLedger: (root, record) => appendLedger(ledgerPath(root), record) },
         )
         state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
         state.metrics = emptyMetrics(state.index)
-        return ok({ updated: updated.id, version: updated.version, git: autoCommit(state.hubRoot, `update: ${updated.id}@v${updated.version}`) })
+        return ok({ updated: updated.id, version: updated.version, layer: requestedLayer ?? memoryLayer(existing.frontmatter), git: autoCommit(state.hubRoot, `update: ${updated.id}@v${updated.version}`) })
       })
     }
     return bad(404, `no route: ${method} ${path}`)

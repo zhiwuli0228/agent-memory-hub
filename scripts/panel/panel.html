@@ -90,6 +90,7 @@
   .grade.batch { background: rgba(63, 185, 80, .12); color: var(--batch); border: 1px solid rgba(63, 185, 80, .3); }
   .pill { border-radius: 999px; padding: 1px 8px; font-size: 11px; background: var(--panel-2); color: var(--text-dim); border: 1px solid var(--border-soft); }
   .pill.type { color: var(--brand-2); border-color: rgba(77, 124, 255, .35); background: rgba(77, 124, 255, .1); }
+  .pill.layer { color: #b9a7ff; border-color: rgba(185, 167, 255, .35); background: rgba(185, 167, 255, .1); }
   .pill.deprecated { color: #e3b98e; border-color: rgba(227, 185, 142, .35); background: rgba(227, 185, 142, .08); }
   .pill.status-deprecated { color: #e3b98e; border-color: rgba(227, 185, 142, .4); background: rgba(227, 185, 142, .1); }
   .summary { color: var(--text-dim); font-size: 13px; line-height: 1.55; margin: 2px 0 4px; }
@@ -346,6 +347,22 @@ function typeLabel(t) {
   if (t === '__none__') return '未分类型';
   return TYPE_LABELS[t] ?? t;
 }
+const LAYER_ORDER = ['L1', 'L2', 'L3'];
+const LAYER_LABELS = { L1: 'L1 原子', L2: 'L2 场景', L3: 'L3 核心' };
+function layerOf(item) {
+  const v = item?.layer ?? item?.frontmatter?.extra?.layer;
+  if (v === 'L2' || v === 'L3') return v;
+  const role = item?.layerRole ?? item?.frontmatter?.extra?.layer_role;
+  if (role === 'scenario') return 'L2';
+  if (role === 'core') return 'L3';
+  return 'L1';
+}
+function layerLabel(layer) { return LAYER_LABELS[layer] ?? 'L1 原子'; }
+function layerBuckets(items) {
+  const counts = new Map();
+  for (const it of items) counts.set(layerOf(it), (counts.get(layerOf(it)) ?? 0) + 1);
+  return LAYER_ORDER.filter((l) => counts.has(l)).map((l) => ({ key: l, label: layerLabel(l), count: counts.get(l) }));
+}
 function typeBuckets(items) {
   const counts = new Map();
   for (const it of items) {
@@ -401,6 +418,7 @@ function MemoryPane({ navCount }) {
   const [entries, setEntries] = useState([]); // 已落库条目（accepted / deprecated）
   const [statusFilter, setStatusFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
+  const [layerFilter, setLayerFilter] = useState('all');
   const [selected, setSelected] = useState(() => new Set());
   const [detail, setDetail] = useState(null); // { id, frontmatter, body, path }
   const [editing, setEditing] = useState(false);
@@ -519,6 +537,15 @@ function MemoryPane({ navCount }) {
     refresh();
     openEntry(detail.id);
   };
+  const promoteLayer = async (layer) => {
+    const r = await j('/api/entries/' + encodeURIComponent(detail.id) + '/update', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ layer }),
+    });
+    if (!r.ok) { toast('分层失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已设为 ' + layerLabel(layer) + ' · v' + (r.data.version ?? '?'), 'ok');
+    refresh();
+    openEntry(detail.id);
+  };
   const deprecateEntry = async () => {
     if (!reason.trim()) { toast('请填写废弃原因', 'err'); return; }
     const r = await j('/api/entries/' + encodeURIComponent(detail.id) + '/deprecate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason }) });
@@ -603,7 +630,9 @@ function MemoryPane({ navCount }) {
   else statusItems = entryItems.filter((e) => (e.status ?? 'accepted') === statusFilter);
 
   const buckets = typeBuckets(statusItems);
-  const visible = typeFilter === 'all' ? statusItems : statusItems.filter((it) => typeOf(it) === typeFilter);
+  const typeFiltered = typeFilter === 'all' ? statusItems : statusItems.filter((it) => typeOf(it) === typeFilter);
+  const layers = layerBuckets(typeFiltered);
+  const visible = layerFilter === 'all' ? typeFiltered : typeFiltered.filter((it) => layerOf(it) === layerFilter);
   const visiblePending = visible.filter((it) => it.kind === 'pending');
   const allPendingSelected = visiblePending.length > 0 && visiblePending.every((p) => selected.has(p.id));
   const toggleSelectAll = () => {
@@ -615,7 +644,7 @@ function MemoryPane({ navCount }) {
   };
   const individualPicked = pendingItems.filter((p) => selected.has(p.id) && p.grade === 'individual').length;
   const statusLabel = STATUS_LABELS[statusFilter] ?? statusFilter;
-  const activeCrumb = typeFilter === 'all' ? statusLabel : statusLabel + ' · ' + typeLabel(typeFilter);
+  const activeCrumb = [statusLabel, typeFilter === 'all' ? null : typeLabel(typeFilter), layerFilter === 'all' ? null : layerLabel(layerFilter)].filter(Boolean).join(' · ');
 
   if (loading && pending.length === 0 && entries.length === 0) return html`<${Loading} />`;
   if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${refresh} />`;
@@ -638,6 +667,13 @@ function MemoryPane({ navCount }) {
           <button className=${'chip ' + (typeFilter === 'all' ? 'active' : '')} onClick=${() => setTypeFilter('all')}>全部<span className="n">${statusItems.length}</span></button>
           ${buckets.map((b) => html`<button key=${b.key} className=${'chip ' + (typeFilter === b.key ? 'active' : '')} onClick=${() => setTypeFilter(b.key)}>${b.label}<span className="n">${b.count}</span></button>`)}
         </div>` : null}
+
+      <div className="chiprow">
+        <span className="lbl">层</span>
+        <button className=${'chip ' + (layerFilter === 'all' ? 'active' : '')} onClick=${() => setLayerFilter('all')}>全部<span className="n">${typeFiltered.length}</span></button>
+        ${layers.map((b) => html`<button key=${b.key} className=${'chip ' + (layerFilter === b.key ? 'active' : '')} onClick=${() => setLayerFilter(b.key)}>${b.label}<span className="n">${b.count}</span></button>`)}
+      </div>
+      <div className="hint">本地缓存优先：检索只读本地 hub，离线可用；腾讯 Memory Hub / 中心仓通过同步补充，不阻塞本地使用。L0 原始对话不写入本地 Markdown。</div>
 
       ${visiblePending.length > 0 ? html`
         <div className="batchbar">
@@ -664,6 +700,7 @@ function MemoryPane({ navCount }) {
               <div className="meta">
                 <span className="pill">${it.id}</span>
                 <span className="pill type">${typeLabel(typeOf(it))}</span>
+                <span className="pill layer">${layerLabel(layerOf(it))}</span>
                 <${GradeBadge} grade=${it.grade} />
                 ${it.tags && it.tags.length ? it.tags.map((t) => html`<span className="pill" key=${t}>#${t}</span>`) : null}
               </div>
@@ -683,6 +720,7 @@ function MemoryPane({ navCount }) {
             ? html`<span className="pill status-deprecated">已废弃</span>`
             : it.status === 'superseded' ? html`<span className="pill status-deprecated">已取代</span>` : null}
           <span className="pill type">${typeLabel(typeOf(it))}</span>
+          <span className="pill layer">${layerLabel(layerOf(it))}</span>
           <span className="entryacts">
             ${it.status === 'deprecated'
               ? html`<button className="mini" title="恢复为已审核" onClick=${(ev) => restoreInline(ev, it)}>恢复</button>
@@ -707,7 +745,12 @@ function MemoryPane({ navCount }) {
             <div className="meta">
               <span className="pill">${detail.frontmatter.id}@v${detail.frontmatter.version}</span>
               <span className="pill type">${typeLabel(typeOf(detail.frontmatter))}</span>
+              <span className="pill layer">${layerLabel(layerOf(detail))}</span>
               ${(detail.frontmatter.tags ?? []).map((t) => html`<span className="pill" key=${t}>#${t}</span>`)}
+            </div>
+            <div className="row" style=${{ marginTop: 8 }}>
+              <span className="hint" style=${{ margin: 0 }}>分层：</span>
+              ${LAYER_ORDER.map((l) => html`<button key=${l} className=${'mini ' + (layerOf(detail) === l ? 'primary' : '')} onClick=${() => promoteLayer(l)}>${layerLabel(l)}</button>`)}
             </div>
             <div className="path">path: ${detail.path}</div>
             ${detail.derivedFrom?.length ? html`

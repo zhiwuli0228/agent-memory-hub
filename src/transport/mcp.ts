@@ -33,6 +33,7 @@ import {
   listProposals,
 } from '../core/store.js'
 import { requireApproval, type ApprovalChannel } from '../core/approval.js'
+import { isMemoryLayer, roleForLayer } from '../core/layers.js'
 import { preflight } from '../core/inject.js'
 import { appendJournal, readJournal } from '../core/journal.js'
 import { detectDejaVu, indexTranscript, readTranscriptIndex } from '../core/transcript.js'
@@ -168,6 +169,7 @@ export const TOOLS: Record<string, ToolDef> = {
         tags: { type: 'array', items: { type: 'string' } },
         body: { type: 'string' },
         sourceRefs: { type: 'array', items: { type: 'string' } },
+        layer: { type: 'string', enum: ['L1', 'L2', 'L3'], description: 'Memory maturity: L1 atomic (default), L2 scenario, L3 core. L0 raw conversation is never written to the hub.' },
         team: { type: 'string', description: 'Team/domain id to propose into (else the current project workspace layer).' },
         department: { type: 'boolean', description: 'true = propose into the department/global layer (human approval still required).' },
         private: { type: 'boolean', description: 'true = write straight into the personal private tier (knowledge-private/, never leaves the hub, no team approval).' },
@@ -189,6 +191,9 @@ export const TOOLS: Record<string, ToolDef> = {
         const team = (args['team'] as string | undefined) ?? process.env['MEMHUB_TEAM']
         const department = args['department'] === true
         const isPrivate = args['private'] === true
+        const layerRaw = args['layer']
+        if (layerRaw !== undefined && !isMemoryLayer(layerRaw)) throw new HubError(ErrorCode.E_VALIDATION, 'layer must be L1, L2 or L3')
+        const layerExtra = layerRaw !== undefined ? { extra: { layer: layerRaw, layer_role: roleForLayer(layerRaw) } } : {}
         // ADR-0023 personal tier: private memory is per-person, never leaves
         // the hub (push filters it out) and needs no TEAM approval — the
         // predecessor's "memory generated right when the task ends" depends
@@ -204,6 +209,7 @@ export const TOOLS: Record<string, ToolDef> = {
               tags: args['tags'] as string[] | undefined,
               body: String(args['body']),
               sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
+              ...layerExtra,
               actor: 'model',
             },
             {
@@ -231,6 +237,7 @@ export const TOOLS: Record<string, ToolDef> = {
             tags: args['tags'] as string[] | undefined,
             body: String(args['body']),
             sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
+            ...layerExtra,
             ...(supersedes !== undefined && supersedes.length > 0 ? { supersedes } : {}),
             ...(distilledFrom !== undefined && distilledFrom.length > 0 ? { distilledFrom } : {}),
             // ADR-0031: keep scheduled-distillation output out of the instant

@@ -50,6 +50,8 @@ export { federationStatus } from './core/federation.js'
 export type { FederationStatus, FederationRemote, FederationTierCounts } from './core/federation.js'
 export { configureFederation } from './core/federation-config.js'
 export type { FederationConfigInput, FederationConfigResult } from './core/federation-config.js'
+export { memoryLayer, memoryRole, layerLabel, roleForLayer, isMemoryLayer, isMemoryRole, MEMORY_LAYERS, MEMORY_ROLES } from './core/layers.js'
+export type { MemoryLayer, MemoryRole } from './core/layers.js'
 
 // Atomic writes
 export { atomicWrite } from './core/atomic.js'

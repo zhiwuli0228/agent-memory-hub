@@ -189,6 +189,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
         tags: { type: 'array', items: { type: 'string' } },
         body: { type: 'string' },
         sourceRefs: { type: 'array', items: { type: 'string' } },
+        layer: { type: 'string', enum: ['L1', 'L2', 'L3'], description: 'Memory maturity: L1 atomic (default), L2 scenario, L3 core. L0 raw conversation is never written to the hub.' },
         team: { type: 'string', description: 'Team/domain id to propose into (else the current project workspace layer).' },
         department: { type: 'boolean', description: 'true = propose into the department/global layer (human approval still required).' },
         private: { type: 'boolean', description: 'true = write straight into the personal private tier (knowledge-private/, never leaves the hub, no team approval).' },
@@ -213,6 +214,9 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
         const distilledFrom = Array.isArray(args['distilledFrom']) ? (args['distilledFrom'] as unknown[]).map(String) : undefined
         const team = (args['team'] as string | undefined) ?? process.env['MEMHUB_TEAM']
         const department = args['department'] === true
+        const layerRaw = args['layer']
+        if (layerRaw !== undefined && !hub.isMemoryLayer(layerRaw)) throw new Error('layer must be L1, L2 or L3')
+        const layerExtra = layerRaw !== undefined ? { extra: { layer: layerRaw, layer_role: hub.roleForLayer(layerRaw) } } : {}
         if (args['private'] === true) {
           // ADR-0023 personal tier: direct write, no team approval, never leaves.
           const committed = hub.commitKnowledge(
@@ -225,6 +229,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
               tags: args['tags'] as string[] | undefined,
               body: String(args['body']),
               sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
+              ...layerExtra,
               actor: 'model',
             },
             {
@@ -245,6 +250,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
             tags: args['tags'] as string[] | undefined,
             body: String(args['body']),
             sourceRefs: (args['sourceRefs'] as string[] | undefined) ?? [],
+            ...layerExtra,
             ...(supersedes !== undefined && supersedes.length > 0 ? { supersedes } : {}),
             ...(distilledFrom !== undefined && distilledFrom.length > 0 ? { distilledFrom } : {}),
             // ADR-0031: keep scheduled-distillation output out of the instant
