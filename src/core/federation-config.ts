@@ -16,6 +16,7 @@ import { federationStatus, type FederationStatus } from './federation.js'
 export interface FederationConfigInput {
   centralUrl?: string
   personalUrl?: string
+  centralWeb?: string
 }
 
 export interface FederationConfigResult {
@@ -23,6 +24,7 @@ export interface FederationConfigResult {
   error?: string
   centralUrl?: string | null
   personalUrl?: string | null
+  centralWeb?: string | null
   initializedPersonal?: boolean
   renamedBackup?: string | null
   federation?: FederationStatus
@@ -108,10 +110,18 @@ function writePersonalRemote(root: string, url: string): void {
   atomicWrite(path, `${cleaned}${cleaned === '' ? '' : '\n'}personal-remote: ${url}\n`)
 }
 
+function writeCentralWeb(root: string, url: string): void {
+  const path = join(root, 'hub.yaml')
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const cleaned = text.replace(/^central-web:.*\n?/m, '').trimEnd()
+  atomicWrite(path, `${cleaned}${cleaned === '' ? '' : '\n'}central-web: ${url}\n`)
+}
+
 export function configureFederation(root: string, input: FederationConfigInput): FederationConfigResult {
   const centralRaw = typeof input.centralUrl === 'string' ? input.centralUrl.trim() : undefined
   const personalRaw = typeof input.personalUrl === 'string' ? input.personalUrl.trim() : undefined
-  if (centralRaw === undefined && personalRaw === undefined) return { ok: false, error: '没有要保存的地址' }
+  const webRaw = typeof input.centralWeb === 'string' ? input.centralWeb.trim() : undefined
+  if (centralRaw === undefined && personalRaw === undefined && webRaw === undefined) return { ok: false, error: '没有要保存的地址' }
   if (centralRaw !== undefined) {
     const error = validateUrl(centralRaw, '中心仓地址')
     if (error) return { ok: false, error }
@@ -120,6 +130,9 @@ export function configureFederation(root: string, input: FederationConfigInput):
     const error = validateUrl(personalRaw, '个人仓地址')
     if (error) return { ok: false, error }
     if (centralRaw !== undefined && centralRaw === personalRaw) return { ok: false, error: '中心仓和个人仓不能是同一个地址' }
+  }
+  if (webRaw !== undefined && (webRaw === '' || !/^https?:\/\//i.test(webRaw))) {
+    return { ok: false, error: '中心仓 Web 管理链接必须是 http(s) URL' }
   }
 
   let renamedBackup: string | null = null
@@ -145,10 +158,12 @@ export function configureFederation(root: string, input: FederationConfigInput):
       writePersonalRemote(root, personalRaw)
       ensurePersonalIgnored(root)
     }
+    if (webRaw !== undefined) writeCentralWeb(root, webRaw)
     return {
       ok: true,
       centralUrl: centralRaw ?? null,
       personalUrl: personalRaw ?? null,
+      centralWeb: webRaw ?? null,
       initializedPersonal,
       renamedBackup,
       federation: federationStatus(root),

@@ -142,10 +142,12 @@ describe('single central repo federation', () => {
     const configured = configureFederation(root, {
       centralUrl: 'bob@example.com:/srv/memhub/central.git',
       personalUrl: 'bob@example.com:/srv/memhub/personal/bob.git',
+      centralWeb: 'http://43.138.213.197:3000/lizhiwu/central',
     })
     expect(configured.ok).toBe(true)
     expect(existsSync(join(root, '.git-personal'))).toBe(true)
     const status = federationStatus(root)
+    expect(status.centralWeb).toBe('http://43.138.213.197:3000/lizhiwu/central')
     expect(status.central.account).toBe('bob')
     expect(status.central.host).toBe('example.com')
     expect(status.personal.url).toBe('bob@example.com:/srv/memhub/personal/bob.git')

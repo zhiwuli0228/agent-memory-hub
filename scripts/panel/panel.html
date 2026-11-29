@@ -1453,6 +1453,7 @@ function SettingsPane({ active }) {
   const [migrating, setMigrating] = useState(false);
   const [centralDraft, setCentralDraft] = useState('');
   const [personalDraft, setPersonalDraft] = useState('');
+  const [centralWebDraft, setCentralWebDraft] = useState('');
   const [savingFed, setSavingFed] = useState(false);
 
   const toast = (msg, kind) => {
@@ -1472,6 +1473,7 @@ function SettingsPane({ active }) {
       setFederation(f.data);
       setCentralDraft(f.data?.central?.url ?? '');
       setPersonalDraft(f.data?.personal?.url ?? '');
+      setCentralWebDraft(f.data?.centralWeb ?? '');
     }
     setNewRoot((prev) => prev || (r.data?.root ?? ''));
   }, []);
@@ -1493,10 +1495,12 @@ function SettingsPane({ active }) {
   const saveFederation = async () => {
     const centralUrl = centralDraft.trim();
     const personalUrl = personalDraft.trim();
+    const centralWeb = centralWebDraft.trim();
     if (!centralUrl) { toast('中心仓地址不能为空', 'err'); return; }
     setSavingFed(true);
     const payload = { centralUrl };
     if (personalUrl) payload.personalUrl = personalUrl;
+    if (centralWeb) payload.centralWeb = centralWeb;
     const r = await j('/api/federation/config', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1507,6 +1511,7 @@ function SettingsPane({ active }) {
     if (r.data?.federation) setFederation(r.data.federation);
     setCentralDraft(r.data?.federation?.central?.url ?? centralUrl);
     setPersonalDraft(r.data?.federation?.personal?.url ?? personalUrl);
+    setCentralWebDraft(r.data?.federation?.centralWeb ?? centralWeb);
     toast(r.data?.renamedBackup ? '已保存；旧 GitHub origin 已改名为 backup' : '远程仓库配置已保存', 'ok');
   };
 
@@ -1586,6 +1591,7 @@ function SettingsPane({ active }) {
           远程服务器：<code>${(fed.servers ?? []).map((s) => (s.host ?? '（未知）') + (s.port ? ':' + s.port : '')).join(' / ') || '（未配置）'}</code><br />
           SSH 登录账号：<code>${(fed.servers ?? []).flatMap((s) => s.accounts ?? []).filter((v, i, a) => a.indexOf(v) === i).join(' / ') || '（未解析）'}</code>
         </div>
+        ${fed.centralWeb ? html`<div className="fed-server">中心仓 Web 管理：<a href=${fed.centralWeb} target="_blank" rel="noreferrer">${fed.centralWeb}</a></div>` : html`<div className="hint">中心仓 Web 管理链接未配置；在下方填写 Gitea/GitLab 等地址。</div>`}
         ${fed.backupRemotes?.length ? html`
           <div className="hint">其他 remote（备份/旧仓，不属于三层）：${fed.backupRemotes.map((r) => html`<code key=${r.name}>${r.name}=${r.url}</code>`)}</div>` : null}
         <div className="hint">个人只进个人仓；团队/部门进中心仓。团队默认不可见，检索时显式带 <code>--team &lt;id&gt;</code>；部门层由管理员维护。地址和账号来自本地 <code>.git/config</code>、<code>hub.yaml</code> 与 <code>~/.ssh/config</code>，不会显示私钥。</div>
@@ -1605,6 +1611,12 @@ function SettingsPane({ active }) {
           <input className="grow" type="text" value=${personalDraft} spellCheck=${false}
             placeholder="例如 bob@43.138.213.197:/srv/memhub/personal/bob.git"
             onChange=${(e) => setPersonalDraft(e.target.value)} />
+        </div>
+        <div className="hint">中心仓 Web 管理链接（Gitea/GitLab，选填）</div>
+        <div className="row" style=${{ marginTop: 6 }}>
+          <input className="grow" type="text" value=${centralWebDraft} spellCheck=${false}
+            placeholder="例如 http://43.138.213.197:3000/lizhiwu/central"
+            onChange=${(e) => setCentralWebDraft(e.target.value)} />
         </div>
         <div className="row" style=${{ marginTop: 10 }}>
           <button className="primary" onClick=${saveFederation} disabled=${savingFed}>${savingFed ? '保存中…' : '保存并应用'}</button>

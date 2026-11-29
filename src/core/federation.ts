@@ -42,6 +42,8 @@ export interface FederationStatus {
   /** Central/shared repo (remote "central" if present, else "origin"). */
   central: FederationRemote
   personal: FederationRemote
+  /** Optional HTTP management/view URL for the Tencent central repo. */
+  centralWeb: string | null
   /** Distinct server(s) and accounts used by central/personal remotes. */
   servers: Array<{ host: string | null; port: number | null; accounts: string[] }>
   /** Every configured git remote, to make legacy GitHub backups explicit. */
@@ -200,6 +202,14 @@ export function federationStatus(root: string): FederationStatus {
       return null
     }
   })()
+  const centralWeb = (() => {
+    try {
+      const value = readHubConfig(root)['central-web']
+      return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : null
+    } catch {
+      return null
+    }
+  })()
   const remotes = readRemotes(root)
   const centralName = remotes.find((r) => r.name === 'central')?.name ?? remotes.find((r) => r.name === 'origin')?.name ?? null
   const centralUrl = remotes.find((r) => r.name === centralName)?.url ?? null
@@ -223,6 +233,7 @@ export function federationStatus(root: string): FederationStatus {
     personalRemote,
     central,
     personal,
+    centralWeb,
     servers,
     remotes,
     backupRemotes,

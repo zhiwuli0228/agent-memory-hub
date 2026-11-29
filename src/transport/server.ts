@@ -432,9 +432,11 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       case 'POST /api/federation/config': {
         const centralUrl = typeof body?.['centralUrl'] === 'string' ? body['centralUrl'] : undefined
         const personalUrl = typeof body?.['personalUrl'] === 'string' ? body['personalUrl'] : undefined
+        const centralWeb = typeof body?.['centralWeb'] === 'string' ? body['centralWeb'] : undefined
         const result = configureFederation(state.hubRoot, {
           ...(centralUrl !== undefined ? { centralUrl } : {}),
           ...(personalUrl !== undefined ? { personalUrl } : {}),
+          ...(centralWeb !== undefined ? { centralWeb } : {}),
         })
         if (!result.ok) return bad(400, result.error ?? '配置失败')
         return ok(result)
