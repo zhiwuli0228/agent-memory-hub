@@ -88,9 +88,116 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Row-level configuration page (0.2.1+ `plugins.row.config`).
+     *
+     * Without this cell the Plugins page has no configure control for the row:
+     * the Host Config schema alone is visible to inspect, but the row is not
+     * editable in the UI. This is the explicit root-directory entry the user
+     * needs on a fresh machine.
+     */
+    function ConfigCard(props) {
+      const form = props.form
+      const state = form?.state
+      const initial = state?.value ?? {}
+      const [draft, setDraft] = React.useState({
+        root: typeof initial.root === 'string' ? initial.root : '',
+        panelPort: Number.isInteger(initial.panelPort) ? initial.panelPort : 7777,
+        toolConflict: initial.toolConflict === 'suffix' ? 'suffix' : 'skip',
+        distillSchedule: initial.distillSchedule !== false,
+      })
+      const [status, setStatus] = React.useState('')
+
+      // Follow a config change made elsewhere (another tab / the entry page).
+      React.useEffect(() => {
+        const v = form?.state?.value ?? {}
+        setDraft({
+          root: typeof v.root === 'string' ? v.root : '',
+          panelPort: Number.isInteger(v.panelPort) ? v.panelPort : 7777,
+          toolConflict: v.toolConflict === 'suffix' ? 'suffix' : 'skip',
+          distillSchedule: v.distillSchedule !== false,
+        })
+      }, [form?.state?.revision])
+
+      if (form === undefined || state === undefined) {
+        return h('div', { style: { font: 'inherit', color: 'inherit', opacity: 0.8 } },
+          '当前 DSH 版本没有提供配置表单，请升级 DSH 后在插件行上点「配置」。')
+      }
+
+      const absolute = (value) => {
+        const s = value.trim()
+        return /^[A-Za-z]:[\\/]/.test(s) || /^\\\\/.test(s) || s.startsWith('/')
+      }
+      const save = async () => {
+        const root = draft.root.trim()
+        if (root !== '' && !absolute(root)) {
+          setStatus('记忆根目录必须是绝对路径（如 D:\\mem\\my-hub 或 /Users/me/mem-hub）。')
+          return
+        }
+        const port = Number(draft.panelPort)
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          setStatus('端口必须是 1–65535 的整数。')
+          return
+        }
+        setStatus('保存中…')
+        try {
+          await form.mutate([
+            { op: 'set', path: ['root'], value: root },
+            { op: 'set', path: ['panelPort'], value: port },
+            { op: 'set', path: ['toolConflict'], value: draft.toolConflict },
+            { op: 'set', path: ['distillSchedule'], value: draft.distillSchedule },
+          ], state.revision)
+          setStatus('已保存。插件会按新配置重载；root 必须指向已初始化的 hub。')
+        } catch (error) {
+          setStatus('保存失败：' + (error && error.message ? error.message : String(error)))
+        }
+      }
+
+      const row = (label, control, hint) => h('div', { style: { marginBottom: 14 } }, [
+        h('div', { key: 'l', style: { fontSize: 13, fontWeight: 600, marginBottom: 5 } }, label),
+        control,
+        hint ? h('div', { key: 'h', style: { fontSize: 12, opacity: 0.65, marginTop: 5, lineHeight: 1.5 } }, hint) : null,
+      ])
+      const input = (key, value, onChange, type) => h('input', {
+        key, type: type || 'text', value,
+        onChange: (e) => onChange(e.target.value),
+        style: { width: '100%', boxSizing: 'border-box', padding: '7px 9px', borderRadius: 6, border: '1px solid rgba(127,127,127,.35)', font: 'inherit', background: 'transparent', color: 'inherit' },
+      })
+
+      return h('div', { style: { font: 'inherit', color: 'inherit', maxWidth: 640 } }, [
+        h('div', { key: 't', style: { fontSize: 15, fontWeight: 650, marginBottom: 6 } }, '记忆根目录'),
+        h('div', { key: 'd', style: { fontSize: 12.5, opacity: 0.7, lineHeight: 1.6, marginBottom: 16 } },
+          '这里的 root 是唯一显式入口；留空才回退到 MEMHUB_ROOT / 当前工作目录。换机器或迁移后请填固定绝对路径。'),
+        row('root（绝对路径）', input('root', draft.root, (v) => setDraft((d) => ({ ...d, root: v })), 'text'),
+          '例如 D:\\mem\\my-hub；目录不存在时先运行 memhub init --root <路径>。'),
+        row('面板端口', input('port', String(draft.panelPort), (v) => setDraft((d) => ({ ...d, panelPort: v })), 'number'),
+          '默认 7777；同一台机器多个 DSH profile 必须错开。'),
+        row('工具冲突', h('select', {
+          key: 'tc', value: draft.toolConflict,
+          onChange: (e) => setDraft((d) => ({ ...d, toolConflict: e.target.value })),
+          style: { padding: '7px 9px', borderRadius: 6, border: '1px solid rgba(127,127,127,.35)', font: 'inherit', background: 'transparent', color: 'inherit' },
+        }, [
+          h('option', { key: 'skip', value: 'skip' }, 'skip：保留现有工具'),
+          h('option', { key: 'suffix', value: 'suffix' }, 'suffix：注册为 memory_*__amh'),
+        ]), '与旧 dsh-memory-hub 插件共存时用 suffix。'),
+        row('定时蒸馏', h('label', { key: 'ds', style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 } }, [
+          h('input', { key: 'c', type: 'checkbox', checked: draft.distillSchedule, onChange: (e) => setDraft((d) => ({ ...d, distillSchedule: e.target.checked })) }),
+          '同步为 DSH schedule 任务（关闭则由外部调度器运行 memhub distill due）',
+        ])),
+        h('div', { key: 'actions', style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 } }, [
+          h('button', { key: 's', onClick: save, style: { padding: '7px 16px', borderRadius: 6, border: 'none', background: '#247bbf', color: '#fff', font: 'inherit', cursor: 'pointer' } }, '保存'),
+          status ? h('span', { key: 'st', style: { fontSize: 12, opacity: 0.8 } }, status) : null,
+        ]),
+      ])
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
+        ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+          name: 'plugins.row.config',
+          key: 'dsh-agent-memory-hub#agent-memory-hub-dsh',
+        }, ConfigCard))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,

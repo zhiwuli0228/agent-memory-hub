@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-memory-hub",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "description": "Memory hub for DeepSeek Harness (DSH): human-approved long-term memory with local-first search, proposal/Approval workflow, citations and journaling. Thin host adapter — all logic lives in agent-memory-hub core; also ships as a standalone MCP server / CLI for OpenCode, Claude Code and any MCP host.",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -17,12 +17,14 @@
     ".": "./dist/index.js",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "client.js",
     "cordis.patch.yml",
+    "locale/*.json",
     "README.md"
   ],
   "scripts": {

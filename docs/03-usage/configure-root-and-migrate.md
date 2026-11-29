@@ -8,9 +8,10 @@
    memhub init --root D:\mem\my-hub
    ```
 
-2. 打开 DSH **Settings → Plugins → Agent Memory Hub**（或插件管理里该插件行的设置）。
-3. 把 `root` 填成**绝对路径** `D:\mem\my-hub`。
-4. 保存后插件重载；工具注册日志会打印 `hub: D:\mem\my-hub`。
+2. 打开 DSH **Settings → Plugins**，进入已安装的 **Agent Memory Hub** bundle 页；
+3. 在该 bundle 下的 **记忆中枢** 插件行点 **「配置」/齿轮**（不是 bundle 本身的开关）；
+4. 把 `root` 填成**绝对路径** `D:\mem\my-hub`。
+5. 保存后插件重载；工具注册日志会打印 `hub: D:\mem\my-hub`。
 
 字段说明：
 

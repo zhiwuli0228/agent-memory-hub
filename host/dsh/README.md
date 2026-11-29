@@ -14,7 +14,7 @@ install_bundle dsh-agent-memory-hub@0.1.0
 
 ## 配置（明确设置记忆根目录）
 
-DSH **Settings → Plugins → Agent Memory Hub** 的配置表单就是唯一入口：
+DSH **Settings → Plugins → Agent Memory Hub**（bundle 页）→ 该 bundle 下的 **记忆中枢** 插件行 → 行上的 **「配置」/齿轮** 就是唯一入口：
 
 | 字段 | 说明 |
 |---|---|
@@ -22,6 +22,8 @@ DSH **Settings → Plugins → Agent Memory Hub** 的配置表单就是唯一入
 | `panelPort` | 审核面板端口，默认 7777；同一台机器多个 profile 要错开 |
 | `toolConflict` | 与旧 `dsh-memory-hub` 等重名时：`skip` 保留现有工具，`suffix` 注册为 `memory_*__amh` |
 | `distillSchedule` | 是否把定时蒸馏配置同步为 DSH schedule 任务 |
+
+> 这个配置页由本插件的 client half 注册 `plugins.row.config` 渲染；只导出 Host `Config` 不会自动出现行内「配置」按钮。升级到 0.1.62 后刷新 DSH 页面即可看到。
 
 首次使用：
 
