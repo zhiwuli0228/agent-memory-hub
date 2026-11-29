@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { initHub } from '../src/core/hub.js'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from '../src/core/ledger.js'
 import { commitKnowledge, createProposal, listProposals } from '../src/core/store.js'
-import { migrateHub } from '../src/core/migrate.js'
+import { ensureParentDirectory, migrateHub } from '../src/core/migrate.js'
 import { createApiState, handleApi } from '../src/transport/server.js'
 import { main } from '../src/cli.js'
 import type { LedgerRecord } from '../src/core/ledger.js'
@@ -46,6 +46,18 @@ describe('hub root migration', () => {
     expect(existsSync(join(source, 'hub.yaml'))).toBe(true)
     const ledger = readLedger(ledgerPath(target)) as Array<Record<string, unknown>>
     expect(ledger.some((r) => r['type'] === 'hub.migrated' && r['from'] === source && r['to'] === target)).toBe(true)
+  })
+
+  it('never re-creates an existing parent, including a drive root', () => {
+    // Regression: dirname('D:\\memory') is 'D:\\', and Node on Windows refuses
+    // mkdir on a drive root with EPERM. Unconditional mkdirSync(parent) made
+    // migration to any path directly under a drive root fail with
+    // "operation not permitted, mkdir 'D:\\'" — read as "no permission".
+    const root = parse(tmpdir()).root
+    expect(() => ensureParentDirectory(root)).not.toThrow()
+    const missing = join(mkdtempSync(join(tmpdir(), 'amh-migrate-parent-')), 'a', 'b')
+    expect(() => ensureParentDirectory(missing)).not.toThrow()
+    expect(existsSync(missing)).toBe(true)
   })
 
   it('refuses an existing non-empty destination and same directory', () => {
