@@ -113,7 +113,9 @@ Get-Content $env:USERPROFILE\.ssh\amh_bob_ed25519.pub
 
 拿到公钥后：在云上替换 bob `authorized_keys`，然后在独立电脑运行
 `scripts/cloud-e2e/bob-onboarding.ps1`（自动下载 tarball、建 SSH alias、初始化
-hub、接 central/personal 并验证三级可见性）。
+hub、接 central/personal 并验证三级可见性）。再用
+`scripts/cloud-e2e/verify-bob.ps1` 产出证据；云端用
+`scripts/cloud-e2e/verify-central.sh` 检查中心树/闸门/私有泄漏。
 
 ## 6. 结论
 
