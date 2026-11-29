@@ -104,18 +104,18 @@ fast-forward 后合并 B 分支 → git 报 `CONFLICT (content)`；`git merge --
 
 ## 5. 待完成（独立电脑）
 
-需要用户在该 Windows 电脑执行并回传：
+用户已回传真实 Bob 公钥（`SHA256:t3v2bDez6qJ1uaE5rWdgcHQ7t+67D4XLQCFOEhSn3kw`），已写入云端
+`/home/bob/.ssh/authorized_keys`，替换测试 key。云端脚本与 tarball 已放在
+`/srv/memhub/dist/`。等待独立电脑执行 onboarding 并回传输出：
 
 ```powershell
-ssh-keygen -t ed25519 -N "" -C "amh-bob-e2e" -f $env:USERPROFILE\.ssh\amh_bob_ed25519
-Get-Content $env:USERPROFILE\.ssh\amh_bob_ed25519.pub
+$key = "$env:USERPROFILE\.ssh\amh_bob_ed25519"
+scp -i $key bob@43.138.213.197:/srv/memhub/dist/bob-onboarding.ps1 "$env:TEMP\bob-onboarding.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bob-onboarding.ps1"
 ```
 
-拿到公钥后：在云上替换 bob `authorized_keys`，然后在独立电脑运行
-`scripts/cloud-e2e/bob-onboarding.ps1`（自动下载 tarball、建 SSH alias、初始化
-hub、接 central/personal 并验证三级可见性）。再用
-`scripts/cloud-e2e/verify-bob.ps1` 产出证据；云端用
-`scripts/cloud-e2e/verify-central.sh` 检查中心树/闸门/私有泄漏。
+然后运行 `verify-bob.ps1` 并把 `C:\memhub\bob\federation-evidence.json` 发回。
+
 
 ## 6. 结论
 
