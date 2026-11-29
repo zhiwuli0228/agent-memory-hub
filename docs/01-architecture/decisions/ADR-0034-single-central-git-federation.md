@@ -37,7 +37,9 @@
   可见性仍由 `scope` 与调用方声明过滤（`--team` 才看团队层）。
 - **写**：成员用 `sync push --branch <user>/<team>` 推分支；中心管理员在云端 admin
   hub 审查后 `git merge --ff-only` 到 master。部门层由管理员维护；分支/合并是
-  共享层的审核闸门。
+  共享层的审核闸门。中心 bare repo 的 `pre-receive` 钩子
+  (`scripts/federation/pre-receive`) 拒绝成员直推 master、拒绝成员改
+  `knowledge/department/`、拒绝 `knowledge-private/` 与 `.git-personal/`。
 - **个人**：每人独立 SSH 账号 + 独立 `personal/<user>.git`（mode 700）；成员
   `personal init/sync` 只同步 `knowledge-private/`，永不进 central。
 - **`.git-personal/` 必须忽略**：它是个人同步的独立 git dir；init 模板已加入

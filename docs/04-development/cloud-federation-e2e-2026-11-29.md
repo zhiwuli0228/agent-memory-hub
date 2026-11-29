@@ -61,6 +61,25 @@
   `safe.directory` 配到两个成员账号。
 - **真实独立电脑尚未接入**（见 §5）。
 
+### 3.5 中心仓写入闸门（pre-receive）
+
+安装 `scripts/federation/pre-receive` 到 `/srv/memhub/central.git/hooks/pre-receive`：
+
+- Bob 直接 `push --force master` → `direct push to master denied`；
+- Bob 推 `bob/dept-test` 且包含 `knowledge/department/` → `department tier is administrator-maintained`；
+- Bob 正常 `bob/team-ops` 分支 → 允许，管理员合并；
+- `knowledge-private/`、`.git-personal/` 路径 → 拒绝。
+
+### 3.6 故障降级
+
+`memhub sync pull --remote <不存在的路径>` 返回 `ok:false`，本地部门/团队条目仍在，
+索引不受影响；不会静默覆盖。回滚通过中心 git 的显式 revert/历史恢复，不自动改写。
+
+### 3.7 管理视图
+
+`GET /api/federation/status` 与面板「设置 → 三级协同」返回个人/团队/部门/项目计数、
+中心仓与个人仓 remote；`memhub sync status --json` 同样带 `federation` 字段。
+
 ## 4. 本轮发现并修复的真缺陷
 
 | # | 缺陷 | 修复 |
@@ -88,4 +107,5 @@ Get-Content $env:USERPROFILE\.ssh\amh_bob_ed25519.pub
 - **单中心 + 每人个人仓**的三级链路已在云服 + 本机跑通；
 - 团队层可见性（默认不可见、`--team` 可见）与个人层物理隔离通过；
 - 双仓方案被证伪并记录在 ADR-0034；
+- 测试：core 256、host 26；
 - 独立电脑是剩余验收项，不能宣称三机全部完成。

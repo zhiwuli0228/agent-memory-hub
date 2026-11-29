@@ -1436,6 +1436,7 @@ function DeferredPane({ navCount, active }) {
 // ---- 全局设置：记忆根目录 / 迁移（与蒸馏无关） -----------------------------
 function SettingsPane({ active }) {
   const [state, setState] = useState({ loading: true, err: null, info: null });
+  const [federation, setFederation] = useState(null);
   const [newRoot, setNewRoot] = useState('');
   const [migrating, setMigrating] = useState(false);
 
@@ -1449,9 +1450,10 @@ function SettingsPane({ active }) {
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
-    const r = await j('/api/host/root');
+    const [r, f] = await Promise.all([j('/api/host/root'), j('/api/federation/status')]);
     if (!r.ok) { setState({ loading: false, err: { title: '根目录读取失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, info: null }); return; }
     setState({ loading: false, err: null, info: r.data });
+    if (f.ok) setFederation(f.data);
     setNewRoot((prev) => prev || (r.data?.root ?? ''));
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -1492,6 +1494,19 @@ function SettingsPane({ active }) {
           </div>
           <div className="hint">一键迁移：复制并校验整个 hub → 更新 DSH 插件 root → 插件重启；旧目录默认保留为备份。若刷新后根目录未变，说明 profile 层覆盖了 root，请到 DSH 插件行配置里手动改。</div>`
           : html`<div className="hint">当前是独立面板。用 CLI 迁移：<code>memhub migrate --from 旧目录 --to 新目录</code>，再把工具的 <code>--root</code> / <code>MEMHUB_ROOT</code> 指向新目录。</div>`}
+      </div>
+
+      <div className="card">
+        <h3>三级协同</h3>
+        <div className="statline">
+          <span>个人 <b>${federation?.counts?.personal ?? 0}</b></span>
+          <span>团队 <b>${federation?.counts?.team ?? 0}</b></span>
+          <span>部门 <b>${federation?.counts?.department ?? 0}</b></span>
+          <span>项目 <b>${federation?.counts?.project ?? 0}</b></span>
+        </div>
+        <div className="path">中心仓：<code>${federation?.origin ?? '（未配置）'}</code></div>
+        <div className="path">个人仓：<code>${federation?.personalRemote ?? '（未配置）'}</code></div>
+        <div className="hint">个人只进个人仓；团队/部门进中心仓。团队默认不可见，检索时显式带 <code>--team &lt;id&gt;</code>；部门层由管理员维护。</div>
       </div>
 
       <div className="card">

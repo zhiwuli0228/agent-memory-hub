@@ -9,6 +9,7 @@ import { appendLedger, ledgerPath, readSequences, writeSequences } from '../src/
 import { main } from '../src/cli.js'
 import { syncCommand } from '../src/cli.js'
 import { personalCommand } from '../src/cli.js'
+import { createApiState, handleApi } from '../src/transport/server.js'
 import type { LedgerRecord } from '../src/core/ledger.js'
 
 function helpers() {
@@ -74,6 +75,25 @@ describe('single central repo federation', () => {
     const tree = spawnSync('git', ['--git-dir', central, 'ls-tree', '-r', '--name-only', 'master'], { encoding: 'utf8' }).stdout
     expect(tree).not.toContain('.git-personal')
     expect(tree).not.toContain('knowledge-private')
+  })
+
+  it('reports tier counts and remotes for the panel', () => {
+    const root = hub()
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Dept', summary: 's', scope: { level: 'global' }, tags: [], body: 'b', sourceRefs: ['note:d'], actor: 'human',
+    }, helpers())
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Team', summary: 's', scope: { level: 'domain', domainId: 'team-ops' }, tags: [], body: 'b', sourceRefs: ['note:t'], actor: 'human',
+    }, helpers())
+    commitKnowledge(root, {
+      type: 'knowledge', title: 'Private', summary: 's', scope: { level: 'private' }, tags: [], body: 'b', sourceRefs: ['note:p'], actor: 'human',
+    }, helpers())
+    const status = handleApi(createApiState(root), 'GET', '/api/federation/status')
+    expect(status.status).toBe(200)
+    const body = status.body as { counts: { personal: number; team: number; department: number } }
+    expect(body.counts.personal).toBe(1)
+    expect(body.counts.team).toBe(1)
+    expect(body.counts.department).toBe(1)
   })
 
   it('department proposals land in the department layer', () => {

@@ -9,8 +9,7 @@ import {
   DISTILL_PROMPT_VERSION,
   cancelRepair,
   closeReviewedRuns,
-  computeDistillStatus,
-  emptyRunCounts,
+  computeDistillStatus,  emptyRunCounts,
   failRunRecord,
   finishRunRecord,
   listRuns,
@@ -29,6 +28,7 @@ import {
 } from '../core/distill.js'
 import { countLedgerEventsSince, readExtractState } from '../core/extract.js'
 import { analyzeCurate } from '../core/curate.js'
+import { federationStatus } from '../core/federation.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 
 /**
@@ -424,6 +424,9 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const result = state.migrateRoot(to)
         if (!result.ok) return bad(400, result.error ?? 'migration failed')
         return ok(result)
+      }
+      case 'GET /api/federation/status': {
+        return ok(federationStatus(state.hubRoot))
       }
       case 'GET /api/inbox': {
         // ADR-0021: large-team triage — group by domain so each domain's

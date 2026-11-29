@@ -8,6 +8,7 @@ import { ErrorCode, HubError } from './core/errors.js'
 import { atomicWrite } from './core/atomic.js'
 import { initHub, isHubInitialized, LEDGER_FILE, readHubConfig } from './core/hub.js'
 import { migrateHub } from './core/migrate.js'
+import { federationStatus } from './core/federation.js'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from './core/ledger.js'
 import { acquireLock, assertFencing, lockInfo, releaseLock } from './core/lock.js'
 import { registerWorkspace, resolveWorkspace } from './core/registry.js'
@@ -1656,6 +1657,7 @@ export function syncCommand(root: string, sub: string, remote?: string, message?
       dirtyFiles: dirty.output === '' ? 0 : dirty.output.split('\n').length,
       remote: remoteUrl.ok ? remoteUrl.output : '(none configured)',
       hint: remoteUrl.ok ? 'memhub sync push / memhub sync pull' : 'memhub sync init --remote <url>',
+      federation: federationStatus(root),
     }
   }
   if (sub === 'push') {
