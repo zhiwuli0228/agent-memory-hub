@@ -32,9 +32,9 @@ $block = "`nHost memhub-bob`n  HostName $CloudHost`n  HostKeyAlias $CloudHost`n 
 Write-Host '== SSH check =='
 ssh -i $key -o BatchMode=yes -o IdentitiesOnly=yes bob@$CloudHost 'whoami; id' | Out-Host
 
-$tgz = Join-Path $env:TEMP 'agent-memory-hub-0.1.79.tgz'
+$tgz = Join-Path $env:TEMP 'agent-memory-hub-0.1.80.tgz'
 Write-Host '== Download memhub =='
-scp -i $key -o BatchMode=yes bob@${CloudHost}:/srv/memhub/dist/agent-memory-hub-0.1.79.tgz $tgz | Out-Host
+scp -i $key -o BatchMode=yes bob@${CloudHost}:/srv/memhub/dist/agent-memory-hub-0.1.80.tgz $tgz | Out-Host
 
 $tool = Join-Path $env:LOCALAPPDATA 'memhub-bob'
 Write-Host "== Install into $tool =="
@@ -66,6 +66,7 @@ Write-Host "Done. Hub: $HubRoot"
 Write-Host "Central: memhub-bob:/srv/memhub/central.git"
 Write-Host "Personal: memhub-bob:/srv/memhub/personal/bob.git"
 Write-Host "CLI: node `"$cli`""
+
 
 
 
