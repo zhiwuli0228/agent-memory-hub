@@ -44,7 +44,7 @@ import {
 import { pushBackupAsync, syncOnce } from '../core/federation-runner.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 import { getTencentKey, hasTencentKey, readTencentConfig, saveTencentConfig, setTencentKey } from '../core/tencent-config.js'
-import { tencentPull, tencentPush, tencentPushAsync, tencentStatus } from '../core/tencent-sync.js'
+import { tencentLog, tencentPull, tencentPush, tencentPushAsync, tencentStatus, type TencentPushOptions } from '../core/tencent-sync.js'
 
 /**
  * ADR-0022: intake-side twin detection (proposal title vs pending queue and
@@ -1166,12 +1166,24 @@ export async function handleTencentRoute(
       ...(typeof body?.['admin'] === 'boolean' ? { admin: body['admin'] } : {}),
       ...(typeof body?.['pushPersonal'] === 'boolean' ? { pushPersonal: body['pushPersonal'] } : {}),
       ...(typeof body?.['pushTeam'] === 'boolean' ? { pushTeam: body['pushTeam'] } : {}),
+      ...(typeof body?.['autoPush'] === 'boolean' ? { autoPush: body['autoPush'] } : {}),
     })
     return ok({ config: { ...config, apiKey: undefined }, hasKey: hasTencentKey(root) })
   }
   if (method === 'POST' && path === '/api/tencent/push') {
-    const result = await tencentPush(root)
+    const options: TencentPushOptions = { mode: 'manual' }
+    if (body?.['target'] === 'private' || body?.['target'] === 'team' || body?.['target'] === 'all') options.target = body['target']
+    if (Array.isArray(body?.['ids'])) {
+      const ids = (body['ids'] as unknown[]).filter((id): id is string => typeof id === 'string' && id !== '')
+      if (ids.length > 0) options.ids = ids
+    }
+    const result = await tencentPush(root, options)
     return result.ok ? ok(result) : bad(400, result.error ?? 'tencent push failed', result)
+  }
+  if (method === 'GET' && path === '/api/tencent/log') {
+    const rawLimit = body?.['limit']
+    const limit = Number(rawLimit) > 0 ? Math.max(1, Math.min(100, Number(rawLimit))) : 20
+    return ok({ records: tencentLog(root, limit) })
   }
   if (method === 'POST' && path === '/api/tencent/pull') {
     const result = await tencentPull(root)

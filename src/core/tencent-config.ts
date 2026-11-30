@@ -1,10 +1,12 @@
 /**
  * TencentDB 受控数据面配置（ADR-0035）。
  *
- * records/tencent.json        —— 非敏感配置（enabled/url/隔离/admin 开关）
+ * records/tencent.json        —— 非敏感配置（enabled/url/隔离/admin 开关/推送模式）
  * records/tencent-secrets.json —— user_key 的 AES-256-GCM 密文（复用 federation key）
  *
  * 默认零网络：enabled=false 时调用方不初始化 client、不发任何请求。
+ * 推送模式：autoPush=false（默认）→ 手动推送，审核/定时不自动推送；
+ *           autoPush=true  → 实时推送，审核入库/更新/废弃后自动触发。
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -29,6 +31,11 @@ export interface TencentSyncConfig {
   pushPersonal: boolean
   /** 允许推送共享层到公共仓（仅 admin 生效）。 */
   pushTeam: boolean
+  /**
+   * 推送模式：false=手动（默认，审核后不自动推，用户一键选择推送）；
+   * true=实时（审核入库/更新/废弃后自动触发 + 300s 定时兜底）。
+   */
+  autoPush: boolean
   /** 单次请求超时 ms。 */
   timeoutMs: number
   updatedAt: string
@@ -64,6 +71,7 @@ export function readTencentConfig(root: string): TencentSyncConfig {
     admin: raw.admin === true,
     pushPersonal: raw.pushPersonal === true,
     pushTeam: raw.pushTeam === true,
+    autoPush: raw.autoPush === true,
     timeoutMs: Math.max(1_000, Math.min(60_000, Number(raw.timeoutMs) || 10_000)),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
   }
@@ -81,6 +89,7 @@ export function saveTencentConfig(root: string, input: Partial<TencentSyncConfig
     admin: input.admin === true,
     pushPersonal: input.pushPersonal === true,
     pushTeam: input.pushTeam === true,
+    autoPush: input.autoPush === true,
     timeoutMs: Math.max(1_000, Math.min(60_000, Number(input.timeoutMs) || current.timeoutMs)),
     updatedAt: new Date().toISOString(),
   }

@@ -6,7 +6,7 @@ import { initHub } from '../src/core/hub.js'
 import { appendLedger, ledgerPath, readSequences, writeSequences } from '../src/core/ledger.js'
 import { commitKnowledge, listProposals } from '../src/core/store.js'
 import { getTencentKey, readTencentConfig, saveTencentConfig, setTencentKey } from '../src/core/tencent-config.js'
-import { tencentPull, tencentPush } from '../src/core/tencent-sync.js'
+import { tencentLog, tencentPull, tencentPush, tencentPushAsync } from '../src/core/tencent-sync.js'
 
 const helpers = {
   readSequences,
@@ -126,5 +126,52 @@ describe('tencent sync (ADR-0035 routing gates)', () => {
     expect(readTencentConfig(root).enabled).toBe(true)
     expect(readTencentConfig(root).pushPersonal).toBe(true)
     expect(readTencentConfig(root).admin).toBe(false)
+  })
+
+  it('defaults to manual push (autoPush=false): real-time async push is a no-op', async () => {
+    expect(readTencentConfig(root).autoPush).toBe(false)
+    seed(root, { level: 'private' }, '个人记忆')
+    tencentPushAsync(root)
+    // 手动模式下审核后不自动推：不产生任何网络调用。
+    expect(calls).toHaveLength(0)
+    // 手动一键推送才真正发送。
+    const result = await tencentPush(root)
+    expect(result.pushed).toBe(1)
+  })
+
+  it('manual push respects target selection (only private channel)', async () => {
+    saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', teamId: 'team-x', pushPersonal: true, pushTeam: true, admin: true })
+    seed(root, { level: 'private' }, '个人记忆')
+    const shared = seed(root, { level: 'global' }, '团队记忆')
+    const result = await tencentPush(root, { target: 'private' })
+    expect(result.pushed).toBe(1)
+    const pushedSessions = calls.map((c) => String(c.body['session_id'] ?? ''))
+    expect(pushedSessions.some((s) => s.includes(shared))).toBe(false)
+  })
+
+  it('manual push respects id selection (only listed entries)', async () => {
+    const a = seed(root, { level: 'private' }, '个人记忆A')
+    seed(root, { level: 'private' }, '个人记忆B')
+    const result = await tencentPush(root, { ids: [a] })
+    expect(result.pushed).toBe(1)
+    const pushedSessions = calls.map((c) => String(c.body['session_id'] ?? ''))
+    expect(pushedSessions.some((s) => s.includes(a))).toBe(true)
+    expect(pushedSessions.some((s) => s.includes('B'))).toBe(false)
+  })
+
+  it('every push/pull appends an audit record (tencent-push-log.jsonl)', async () => {
+    seed(root, { level: 'private' }, '个人记忆')
+    await tencentPush(root, { target: 'private', ids: [] })
+    const log = tencentLog(root)
+    expect(log).toHaveLength(1)
+    expect(log[0]?.kind).toBe('push')
+    expect(log[0]?.mode).toBe('manual')
+    expect(log[0]?.target).toBe('private')
+    expect(log[0]?.ok).toBe(true)
+    expect(log[0]?.pushed).toBe(1)
+    await tencentPull(root)
+    const log2 = tencentLog(root)
+    expect(log2).toHaveLength(2)
+    expect(log2[0]?.kind).toBe('pull')
   })
 })

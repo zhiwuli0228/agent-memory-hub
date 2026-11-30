@@ -9,6 +9,7 @@ import { atomicWrite } from './core/atomic.js'
 import { initHub, isHubInitialized, LEDGER_FILE, readHubConfig } from './core/hub.js'
 import { migrateHub } from './core/migrate.js'
 import { federationStatus } from './core/federation.js'
+import { pushBackupGit } from './core/federation-runner.js'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from './core/ledger.js'
 import { acquireLock, assertFencing, lockInfo, releaseLock } from './core/lock.js'
 import { registerWorkspace, resolveWorkspace } from './core/registry.js'
@@ -24,7 +25,7 @@ import { startServer, serverUrl } from './transport/http.js'
 import { createState, handleRpc, serveStdio, TOOLS, type TransportState } from './transport/mcp.js'
 import { gradeFor } from './transport/server.js'
 import { hasTencentKey, readTencentConfig, saveTencentConfig, setTencentKey } from './core/tencent-config.js'
-import { tencentPull, tencentPush, tencentStatus } from './core/tencent-sync.js'
+import { tencentLog, tencentPull, tencentPush, tencentStatus, type TencentPushOptions } from './core/tencent-sync.js'
 import { buildExtractionMaterial, countLedgerEventsSince, readExtractState, writeExtractState } from './core/extract.js'
 import {
   DISTILL_PROMPT_VERSION,
@@ -724,6 +725,25 @@ export function main(argv: string[]): number {
             }
           }
           out(approved.length === 1 && failed.length === 0 ? { ...approved[0] } : { approved: approved.length, failed: failed.length, results: approved, errors: failed }, true)
+          if (approved.length > 0) {
+            // 与面板审核路径对齐（server.ts approve）：人工审核通过后主动推送
+            // GitHub 备份（同步）。腾讯数据面仅在「实时推送」开启时自动推
+            // （默认手动——审核后不自动推，由用户在面板/CLI 一键选择推送）。
+            try { pushBackupGit(root) } catch { /* best-effort */ }
+            const tc = readTencentConfig(root)
+            const realtimeOn = tc.enabled && tc.autoPush === true && hasTencentKey(root) && (tc.pushPersonal || (tc.admin && tc.pushTeam))
+            if (realtimeOn) {
+              pendingHubSync = (async () => {
+                try {
+                  await Promise.race([tencentPush(root, { mode: 'auto' }), new Promise((r) => setTimeout(r, 30_000))])
+                } catch {
+                  // tencent-state.json 已记录失败，下次触发再试。
+                }
+                return failed.length === 0 ? 0 : 1
+              })()
+              return KEEP_ALIVE
+            }
+          }
           return failed.length === 0 ? 0 : 1
         } finally {
           releaseLock(root, acquired.lock?.token ?? '')
@@ -1143,18 +1163,35 @@ export function main(argv: string[]): number {
             ...(flag('admin') !== undefined ? { admin: flag('admin') as boolean } : {}),
             ...(flag('push-personal') !== undefined ? { pushPersonal: flag('push-personal') as boolean } : {}),
             ...(flag('push-team') !== undefined ? { pushTeam: flag('push-team') as boolean } : {}),
+            ...(flag('auto-push') !== undefined ? { autoPush: flag('auto-push') as boolean } : {}),
           })
           out({ ok: true, config: { ...config, apiKey: undefined }, hasKey: hasTencentKey(root) }, args.json)
+          return 0
+        }
+        if (sub === 'log') {
+          const limit = Number(opt('--limit') ?? 20) || 20
+          const records = tencentLog(root, limit)
+          out({ ok: true, records }, args.json)
           return 0
         }
         if (sub !== 'status' && sub !== 'push' && sub !== 'pull') {
           throw new HubError(
             ErrorCode.E_VALIDATION,
-            'usage: memhub tencent <status|push|pull|config> [--url url] [--user id] [--team id] [--key user_key] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--enabled|--no-enabled]',
+            'usage: memhub tencent <status|push|pull|log|config> [--url url] [--user id] [--team id] [--key user_key] [--enabled|--no-enabled] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--auto-push|--no-auto-push] [--target private|team|all] [--ids KNO-1,KNO-2]',
           )
         }
         pendingHubSync = (async () => {
-          const result = sub === 'push' ? await tencentPush(root) : sub === 'pull' ? await tencentPull(root) : await tencentStatus(root)
+          const options: TencentPushOptions = { mode: 'manual' }
+          if (sub === 'push') {
+            const target = opt('--target')
+            if (target === 'private' || target === 'team' || target === 'all') options.target = target
+            const ids = opt('--ids')
+            if (ids !== undefined) {
+              const list = ids.split(',').map((s) => s.trim()).filter((s) => s !== '')
+              if (list.length > 0) options.ids = list
+            }
+          }
+          const result = sub === 'push' ? await tencentPush(root, options) : sub === 'pull' ? await tencentPull(root) : await tencentStatus(root)
           out(result, args.json)
           return (result as { ok: boolean }).ok === false ? 1 : 0
         })()

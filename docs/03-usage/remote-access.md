@@ -33,6 +33,17 @@ GitHub memory-hub-data
 - `pull` 把本人私仓 L1/L2 增量转为本地 pending 候选（人工批准才入库）；
 - user_key 加密存 `records/tencent-secrets.json`，不落明文；默认零网络（未启用不发请求）。
 
+### 推送模式（默认手动，类 git 提交）
+
+- **默认手动**：审核通过后**不自动推送**。在面板「一键推送」勾选私仓/公共仓（可只填指定条目 id）后手动推送，或 CLI：
+  ```powershell
+  memhub tencent push --root <hub> --target all                 # 推全部未推条目
+  memhub tencent push --root <hub> --target private             # 只推私仓
+  memhub tencent push --root <hub> --target team --ids KNO-1,KNO-2   # 只推指定条目到公共仓
+  ```
+- **实时推送**（可选）：面板点「开启实时推送」或 `memhub tencent config --auto-push`，审核入库/更新/废弃后自动触发 + 300s 定时兜底。
+- **审计记录**：每次 push/pull 追加 `records/tencent-push-log.jsonl`（时间/模式/通道/条目/条数/成败）；面板「推送/同步记录」或 `memhub tencent log --root <hub>` 查看。
+
 ### 数据面访问（必须的 SSH 隧道）
 
 腾讯 MemoryCore（8420，即 `/v3/*` 数据面）只监听云主机回环，公网安全组未放行 —— 任何机器的 hub 要 push/pull TencentDB，必须先建 SSH 本地转发，并把 `tencent.url` 配成 `http://127.0.0.1:8420`：

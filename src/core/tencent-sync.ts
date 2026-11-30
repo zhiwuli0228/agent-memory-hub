@@ -61,11 +61,39 @@ export interface TencentSyncStatus {
   admin: boolean
   pushPersonal: boolean
   pushTeam: boolean
+  /** false=手动推送（默认）｜true=实时推送（审核后自动触发）。 */
+  autoPush: boolean
   url: string
   userId: string
   teamId: string
   state: TencentSyncState
   ping: { ok: boolean; total?: number; error?: string } | null
+}
+
+/** 一次推送/拉取的选择范围（面板/CLI 手动选择，类 git 提交）。 */
+export interface TencentPushOptions {
+  /** 推送通道：private=只私仓，team=只公共仓，all=两者（默认）。 */
+  target?: 'private' | 'team' | 'all'
+  /** 只推指定条目 id（KNO-xxx / DEC-xxx 等）；缺省 = 全部未推条目。 */
+  ids?: string[]
+  /** 触发来源：manual=一键推送（默认）｜auto=实时推送。 */
+  mode?: 'manual' | 'auto'
+}
+
+/** 推送/拉取审计记录（records/tencent-push-log.jsonl，append-only，类 git 提交记录）。 */
+export interface TencentLogRecord {
+  at: string
+  kind: 'push' | 'pull'
+  mode: 'manual' | 'auto'
+  target: string
+  ids: string[]
+  ok: boolean
+  pushed?: number
+  outboxed?: number
+  skippedTeam?: number
+  proposed?: number
+  skipped?: number
+  error?: string | null
 }
 
 const EMPTY_STATE: TencentSyncState = { lastPullAt: null, lastPushAt: null, outboxPending: 0, lastError: null, pushedIds: [], pulledIds: [] }
@@ -134,6 +162,36 @@ function appendOutbox(root: string, entry: OutboxEntry): void {
 
 function rewriteOutbox(root: string, entries: OutboxEntry[]): void {
   atomicWrite(outboxPath(root), entries.map((e) => JSON.stringify(e)).join('\n') + (entries.length > 0 ? '\n' : ''))
+}
+
+function logPath(root: string): string {
+  return join(root, 'records', 'tencent-push-log.jsonl')
+}
+
+/** append-only 审计记录（每次 push/pull 一条，类 git 提交记录）。 */
+function appendLog(root: string, record: TencentLogRecord): void {
+  try {
+    appendFileSync(logPath(root), `${JSON.stringify(record)}\n`, 'utf8')
+  } catch {
+    // 记录失败不影响主流程。
+  }
+}
+
+/** 最近 N 条推送/拉取记录（新→旧）。 */
+export function tencentLog(root: string, limit = 20): TencentLogRecord[] {
+  const path = logPath(root)
+  if (!existsSync(path)) return []
+  const raw = readFileSync(path, 'utf8')
+  const records: TencentLogRecord[] = []
+  for (const line of raw.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      records.push(JSON.parse(line) as TencentLogRecord)
+    } catch {
+      // 跳过损坏行。
+    }
+  }
+  return records.slice(-limit).reverse()
 }
 
 function clientOpId(target: TencentTarget, id: string): string {
@@ -212,6 +270,7 @@ export async function tencentStatus(root: string): Promise<TencentSyncStatus> {
     admin: config.admin,
     pushPersonal: config.pushPersonal,
     pushTeam: config.pushTeam,
+    autoPush: config.autoPush,
     url: config.url,
     userId: config.userId,
     teamId: config.teamId,
@@ -221,12 +280,17 @@ export async function tencentStatus(root: string): Promise<TencentSyncStatus> {
 }
 
 /** 把本地知识 push 到腾讯（个人→私仓；共享层→公共仓，仅 admin）。幂等、outbox 兜底。 */
-export async function tencentPush(root: string): Promise<TencentPushResult> {
+export async function tencentPush(root: string, options: TencentPushOptions = {}): Promise<TencentPushResult> {
+  const mode = options.mode ?? 'manual'
+  const targetFilter = options.target ?? 'all'
+  const idsFilter = options.ids !== undefined && options.ids.length > 0 ? new Set(options.ids) : null
   const ready = clientsFor(root)
   if (ready === null) {
     const config = readTencentConfig(root)
     const error = !config.enabled ? 'tencent sync disabled' : 'tencent user_key not configured'
-    return { ok: false, pushed: 0, outboxed: 0, skippedTeam: 0, state: readState(root), error }
+    const result = { ok: false, pushed: 0, outboxed: 0, skippedTeam: 0, state: readState(root), error }
+    appendLog(root, { at: new Date().toISOString(), kind: 'push', mode, target: targetFilter, ids: [], ok: false, error })
+    return result
   }
   const { privateClient, teamClient, config } = ready
   const state = readState(root)
@@ -235,17 +299,27 @@ export async function tencentPush(root: string): Promise<TencentPushResult> {
   let outboxed = 0
   let skippedTeam = 0
   const errors: string[] = []
+  const attempted: string[] = []
 
   try {
-    // 1) 重放 outbox（幂等，按各自目标隔离）。
+    // 1) 重放 outbox（幂等，按各自目标隔离；只重放本次选择范围内的通道/条目）。
     const remaining: OutboxEntry[] = []
     for (const entry of readOutbox(root)) {
+      if (targetFilter !== 'all' && entry.target !== targetFilter) {
+        remaining.push(entry)
+        continue
+      }
+      if (idsFilter !== null && !idsFilter.has(entry.id)) {
+        remaining.push(entry)
+        continue
+      }
       const client = entry.target === 'private' ? privateClient : teamClient
       if (client === null) {
         // 目标通道被关闭（如取消 pushPersonal）→ 保留在 outbox 不丢。
         remaining.push(entry)
         continue
       }
+      attempted.push(entry.id)
       try {
         await client.addConversationTurn(sessionFor(entry.target, entry.id), renderPushBody(entry), renderAck(entry))
         pushed += 1
@@ -258,10 +332,12 @@ export async function tencentPush(root: string): Promise<TencentPushResult> {
     }
     rewriteOutbox(root, remaining)
 
-    // 2) 新条目：门禁路由（ADR-0035）。
+    // 2) 新条目：门禁路由（ADR-0035）+ 手动选择范围。
     for (const entry of listEntries(root)) {
       const isPrivate = entry.frontmatter.scope.level === 'private'
       const target: TencentTarget = isPrivate ? 'private' : 'team'
+      if (targetFilter !== 'all' && target !== targetFilter) continue
+      if (idsFilter !== null && !idsFilter.has(entry.frontmatter.id)) continue
       if (target === 'private' && !config.pushPersonal) continue
       if (target === 'team' && !(config.admin && config.pushTeam)) {
         // 非管理员（或未开团队推送）：共享层绝不进腾讯。
@@ -285,6 +361,7 @@ export async function tencentPush(root: string): Promise<TencentPushResult> {
         body: entry.body,
         at: new Date().toISOString(),
       }
+      attempted.push(entry.frontmatter.id)
       try {
         await client.addConversationTurn(sessionFor(target, entry.frontmatter.id), renderPushBody(op), renderAck(op))
         pushed += 1
@@ -296,15 +373,29 @@ export async function tencentPush(root: string): Promise<TencentPushResult> {
       }
     }
 
-    // 3) 落状态。
+    // 3) 落状态 + 审计记录。
     state.lastPushAt = new Date().toISOString()
     state.outboxPending = readOutbox(root).length
     state.pushedIds = [...pushedSet].slice(-2000)
     state.lastError = errors.length > 0 ? `push ${errors.length} item(s) failed: ${errors[0]}` : null
     writeState(root, state)
+    const ok = errors.length === 0
+    appendLog(root, {
+      at: state.lastPushAt ?? new Date().toISOString(),
+      kind: 'push',
+      mode,
+      target: targetFilter,
+      ids: attempted,
+      ok,
+      pushed,
+      outboxed,
+      skippedTeam,
+      error: errors.length > 0 ? errors[0] : null,
+    })
   } catch (error) {
     state.lastError = `push failed: ${(error as Error).message}`
     writeState(root, state)
+    appendLog(root, { at: new Date().toISOString(), kind: 'push', mode, target: targetFilter, ids: attempted, ok: false, pushed, outboxed, skippedTeam, error: (error as Error).message })
     if (error instanceof TencentError) return { ok: false, pushed, outboxed, skippedTeam, state, error: error.message }
     throw error
   }
@@ -417,18 +508,35 @@ export async function tencentPull(root: string, pullLimit = 50): Promise<Tencent
     state.pulledIds = [...processed].slice(-2000)
     state.lastError = errors.length > 0 ? `pull ${errors.length} item(s) failed: ${errors[0]}` : null
     writeState(root, state)
+    appendLog(root, {
+      at: state.lastPullAt ?? new Date().toISOString(),
+      kind: 'pull',
+      mode: 'manual',
+      target: 'private',
+      ids: [],
+      ok: errors.length === 0,
+      proposed,
+      skipped,
+      error: errors.length > 0 ? errors[0] : null,
+    })
   } catch (error) {
     state.lastError = `pull failed: ${(error as Error).message}`
     writeState(root, state)
+    appendLog(root, { at: new Date().toISOString(), kind: 'pull', mode: 'manual', target: 'private', ids: [], ok: false, proposed, skipped, error: (error as Error).message })
     if (error instanceof TencentError) return { ok: false, pulled, proposed, skipped, state, error: error.message }
     throw error
   }
   return { ok: true, pulled, proposed, skipped, state }
 }
 
-/** Fire-and-forget 版本：写路径/定时器用，失败只记状态不抛异常。 */
+/**
+ * 实时推送（写路径/定时器用）：**默认不推** —— 只有配置了 autoPush=true
+ * （实时推送开关）才触发；手动模式下审核后由用户一键推送。失败只记状态不抛异常。
+ */
 export function tencentPushAsync(root: string): void {
-  void tencentPush(root).catch(() => {
-    // 网络/配置失败已写入 tencent-state.json；下一次触发再试。
+  const config = readTencentConfig(root)
+  if (!config.enabled || !config.autoPush) return
+  void tencentPush(root, { mode: 'auto' }).catch(() => {
+    // 网络/配置失败已写入 tencent-state.json 与 push-log；下一次触发再试。
   })
 }

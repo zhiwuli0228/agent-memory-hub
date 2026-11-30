@@ -35,8 +35,9 @@ TencentDB 是**受控数据面**（非权威），路由规则按**数据层级 
    - 私仓 push 只接受 `scope.level === 'private'` 的条目；
    - 公共仓 push 只接受共享层条目，且**仅当** `tencent.admin === true`；非管理员 hub 遇到共享条目一律跳过并记录（`skippedTeam`），绝不推入腾讯。
 2. **同步机制**：沿用上一代 bridge——push 走 `/v3/conversation/add`（L0 消息，腾讯侧异步抽取）+ outbox（离线队列，幂等重放）；更新已存在场景可走 `/v3/scenario/write`（确定性）。pull 把腾讯 L1/L2 增量转为本地 **pending 候选**（人批准后才入库，不变量 2）。写通道两个实测约束：① 必须**成对**（user + assistant）消息，单条 user 消息抽取 0 条；② 消息要**自然陈述**（`记一条个人/团队记忆：<标题>。摘要：<摘要>。<正文>`），元数据块式内容被 LLM 判为不可记忆（`l1-empty/empty_scenes`）。
-3. **配置**：`records/tencent.json`（enabled / url / serviceId / userId / teamId / admin / pushPersonal / pushTeam），user_key 加密存 `records/tencent-secrets.json`（复用 federation 的 AES-GCM key）。
-4. **默认零网络**（不变量 4）：`tencent.enabled=false` 时无任何请求、不初始化 client、不注册定时器。
+3. **配置**：`records/tencent.json`（enabled / url / serviceId / userId / teamId / admin / pushPersonal / pushTeam / **autoPush**），user_key 加密存 `records/tencent-secrets.json`（复用 federation 的 AES-GCM key）。
+4. **推送模式（默认手动，2026-12-01 修订）**：`autoPush=false`（默认）→ 审核入库/更新/废弃**不自动推送**，由用户在面板「一键推送」或 `memhub tencent push` 手动选择推送；`autoPush=true`（实时推送开关）→ 审核后自动触发 + 300s 定时兜底。手动推送支持**选择范围**：`target=private|team|all`（私仓/公共仓）+ 可选 `ids=[KNO-…]`（只推指定条目）。类 git 提交：**每次 push/pull 追加一条审计记录**（`records/tencent-push-log.jsonl`：时间、模式 manual/auto、通道、条目 id、条数、成败、错误），面板「推送/同步记录」可查。
+5. **默认零网络**（不变量 4）：`tencent.enabled=false` 时无任何请求、不初始化 client、不注册定时器；`autoPush=false` 时审核路径也不触发腾讯请求（只有 GitHub 备份推送不受影响）。
 
 ## Consequences
 

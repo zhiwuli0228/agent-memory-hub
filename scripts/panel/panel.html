@@ -1711,8 +1711,11 @@ function SettingsPane({ active }) {
   const [groupName, setGroupName] = useState('');
   const [savingRemote, setSavingRemote] = useState(false);
   const [tencent, setTencent] = useState(null);
-  const [tcForm, setTcForm] = useState({ url: '', userId: '', teamId: '', apiKey: '', admin: false, pushPersonal: true, pushTeam: false });
+  const [tcForm, setTcForm] = useState({ url: '', userId: '', teamId: '', apiKey: '', admin: false, pushPersonal: true, pushTeam: false, autoPush: false });
   const [busyTencent, setBusyTencent] = useState(false);
+  const [pushSel, setPushSel] = useState({ private: true, team: true });
+  const [pushIds, setPushIds] = useState('');
+  const [tencentLogList, setTencentLogList] = useState([]);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1744,8 +1747,11 @@ function SettingsPane({ active }) {
         admin: tc.data.admin === true,
         pushPersonal: tc.data.pushPersonal === true,
         pushTeam: tc.data.pushTeam === true,
+        autoPush: tc.data.autoPush === true,
       }));
     }
+    const lg = await j('/api/tencent/log?limit=10');
+    if (lg.ok) setTencentLogList(lg.data?.records ?? []);
     setNewRoot((prev) => prev || (r.data?.root ?? ''));
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -1842,12 +1848,26 @@ function SettingsPane({ active }) {
     if (r.data?.config) setTencent((t) => ({ ...(t || {}), ...r.data.config, configured: r.data.hasKey === true }));
     toast('TencentDB 配置已保存', 'ok');
   };
-  const pushTencent = async () => {
+  const pushTencent = async (payload) => {
     setBusyTencent(true);
-    const r = await j('/api/tencent/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const r = await j('/api/tencent/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload ?? {}) });
     setBusyTencent(false);
     if (r.ok) toast(`推送完成：${r.data.pushed} 条（outbox ${r.data.outboxed}，跳过团队 ${r.data.skippedTeam}）`, 'ok');
     else toast('推送失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err');
+    load();
+  };
+  const pushSelected = async () => {
+    if (!pushSel.private && !pushSel.team) { toast('请至少勾选一个推送通道', 'err'); return; }
+    const payload = { target: pushSel.private && pushSel.team ? 'all' : pushSel.private ? 'private' : 'team' };
+    const ids = pushIds.split(',').map((s) => s.trim()).filter(Boolean);
+    if (ids.length > 0) payload.ids = ids;
+    await pushTencent(payload);
+  };
+  const loadTencentLog = async () => {
+    setBusyTencent(true);
+    const lg = await j('/api/tencent/log?limit=10');
+    setBusyTencent(false);
+    if (lg.ok) setTencentLogList(lg.data?.records ?? []);
   };
   const pullTencent = async () => {
     setBusyTencent(true);
@@ -2032,9 +2052,10 @@ function SettingsPane({ active }) {
 
       <div className="card">
         <h3>腾讯 TencentDB 数据面（ADR-0035）</h3>
-        <div className="summary">个人知识（knowledge-private）→ <b>私仓</b>（本人 user 隔离）；团队/部门共享层 → <b>公共仓</b>（仅管理员 hub 推送）。审核入库/更新后自动触发，失败进 outbox。</div>
+        <div className="summary">个人知识（knowledge-private）→ <b>私仓</b>（本人 user 隔离）；团队/部门共享层 → <b>公共仓</b>（仅管理员 hub 推送）。推送模式默认<b>手动</b>——审核通过后不自动推，由你一键选择推送；打开「实时推送」后审核入库/更新/废弃自动触发。每次推送/拉取都记入审计记录。</div>
         <div className="row" style=${{ margin: '8px 0', flexWrap: 'wrap', gap: 8 }}>
           <span className="pill" style=${{ background: tencent?.enabled ? 'var(--ok)' : 'var(--border)' }}>${tencent?.enabled ? '已启用' : '未启用'}</span>
+          ${tencent?.autoPush === true ? html`<span className="pill" style=${{ background: 'var(--ok)' }}>实时推送</span>` : html`<span className="pill">手动推送（默认）</span>`}
           ${tencent?.admin ? html`<span className="pill">管理员 hub（可推公共仓）</span>` : html`<span className="pill">成员 hub（只推私仓）</span>`}
           <span className="pill">user=${tencent?.userId || '未配置'}</span>
           ${tencent?.teamId ? html`<span className="pill">team=${tencent.teamId}</span>` : null}
@@ -2051,13 +2072,40 @@ function SettingsPane({ active }) {
           <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.pushTeam} onChange=${(e) => setTcForm({ ...tcForm, pushTeam: e.target.checked })} /> 推公共仓</label>
           <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.admin} onChange=${(e) => setTcForm({ ...tcForm, admin: e.target.checked })} /> 管理员</label>
         </div>
-        <div className="row" style=${{ marginTop: 8 }}>
+        <div className="row" style=${{ margin: '4px 0' }}>
           <button className="primary" onClick=${() => saveTencentCfg({ enabled: true })} disabled=${busyTencent}>保存并启用</button>
           <button onClick=${() => saveTencentCfg({ enabled: false })} disabled=${busyTencent}>停用</button>
-          <button onClick=${pushTencent} disabled=${busyTencent}>立即推送</button>
-          <button onClick=${pullTencent} disabled=${busyTencent}>拉取私仓候选</button>
+          <button onClick=${() => saveTencentCfg({ autoPush: !(tcForm.autoPush === true) })} disabled=${busyTencent}>${tcForm.autoPush === true ? '关闭实时推送（改手动）' : '开启实时推送（自动）'}</button>
         </div>
-        <div className="hint" style=${{ marginTop: 4 }}>非管理员 hub 的共享层条目一律跳过（skippedTeam），绝不进腾讯；私仓候选拉取后进待审批，人工批准才入库。user_key 加密存 records/tencent-secrets.json，不落明文。</div>
+        <div style=${{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+          <div className="row" style=${{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <b>一键推送</b>
+            <label><input type="checkbox" checked=${pushSel.private} onChange=${(e) => setPushSel({ ...pushSel, private: e.target.checked })} /> 私仓</label>
+            <label><input type="checkbox" checked=${pushSel.team} onChange=${(e) => setPushSel({ ...pushSel, team: e.target.checked })} /> 公共仓</label>
+            <input type="text" placeholder="只推指定条目 id（逗号分隔，留空=全部）" value=${pushIds} onChange=${(e) => setPushIds(e.target.value)} style=${{ flex: 2 }} />
+            <button className="primary" onClick=${pushSelected} disabled=${busyTencent}>推送</button>
+            <button onClick=${pullTencent} disabled=${busyTencent}>一键同步（拉取私仓候选）</button>
+          </div>
+        </div>
+        <div style=${{ marginTop: 10 }}>
+          <div className="row" style=${{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <b>推送/同步记录</b>
+            <button className="mini" onClick=${loadTencentLog} disabled=${busyTencent}>刷新</button>
+          </div>
+          ${(tencentLogList ?? []).length === 0 ? html`<div className="hint">还没有推送记录。手动推送/实时推送/拉取都会记一条（时间、模式、范围、条数、成败）。</div>` : html`
+            <div className="hint">最近 ${tencentLogList.length} 条（新→旧）</div>
+            ${tencentLogList.map((r, i) => html`
+              <div className="hint" key=${i} style=${{ fontFamily: 'monospace', fontSize: 12 }}>
+                ${r.at?.slice(0, 19).replace('T', ' ')} · ${r.kind === 'push' ? '推送' : '拉取'} · ${r.mode === 'auto' ? '实时' : '手动'} · ${r.target}
+                ${r.ok ? ' ✓' : ' ✗'}
+                ${r.kind === 'push' ? ` · 推 ${r.pushed ?? 0}，outbox ${r.outboxed ?? 0}，跳过团队 ${r.skippedTeam ?? 0}` : ` · 候选 ${r.proposed ?? 0}，跳过 ${r.skipped ?? 0}`}
+                ${r.ids?.length ? ` · ids=${r.ids.slice(0, 6).join(',')}${r.ids.length > 6 ? '…' : ''}` : ''}
+                ${r.error ? ` · ${r.error}` : ''}
+              </div>
+            `)}
+          `}
+        </div>
+        <div className="hint" style=${{ marginTop: 4 }}>非管理员 hub 的共享层条目一律跳过（skippedTeam），绝不进腾讯；私仓候选拉取后进待审批，人工批准才入库。user_key 加密存 records/tencent-secrets.json，不落明文。推送记录在 records/tencent-push-log.jsonl（append-only）。</div>
       </div>
 
       <div className="card">
