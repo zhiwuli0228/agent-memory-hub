@@ -2098,6 +2098,80 @@ function ScenarioPane({ active, navCount }) {
         </div>`}
     </div>`;
 }
+// ---- L3 core view ---------------------------------------------------------
+function CorePane({ active, navCount }) {
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState(null);
+  const [cores, setCores] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [source, setSource] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true); setErr(null);
+    const r = await j('/api/entries');
+    if (!r.ok) { setErr({ title: '核心记忆加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }); setLoading(false); return; }
+    const list = (r.data.entries ?? []).filter((e) => e.layer === 'L3' && e.status === 'accepted');
+    setCores(list);
+    if (navCount) navCount(list.length);
+    setLoading(false);
+  }, [navCount]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
+
+  const openCore = async (id) => {
+    const r = await j('/api/entries/' + encodeURIComponent(id));
+    if (!r.ok) return;
+    setSelected({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', core: r.data.core ?? {}, derivedFrom: r.data.derivedFrom ?? [], created: r.data.frontmatter?.created, updated: r.data.frontmatter?.updated });
+    setSource(null);
+  };
+
+  if (loading && cores.length === 0) return html`<${Loading} />`;
+  if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${load} />`;
+  return html`
+    <div>
+      <div className="toolbar">
+        <span className="hint" style=${{ margin: 0 }}>L3 核心视图：只显示核心原则/模板/稳定决策；L2 场景和 L1 原子仍从各自视图查看。</span>
+        <button onClick=${load}>刷新</button>
+      </div>
+      ${cores.length === 0 ? html`<${Empty} icon="🧠" text="还没有 L3 核心。打开 L2 场景，满足至少 2 个 L2 或 3 条证据后晋升。" />` : html`
+        <div className="fed-grid">
+          ${cores.map((c) => html`
+            <div className="card" key=${c.id}>
+              <h3>${c.title}</h3>
+              <div className="meta">
+                <span className="pill">${c.id}@v${c.version ?? 1}</span>
+                <span className="pill layer">L3 核心</span>
+                <span className="pill">${c.scope?.level ?? ''}</span>
+              </div>
+              <div className="summary">${c.summary}</div>
+              <div className="row"><button onClick=${() => openCore(c.id)}>查看核心详情</button></div>
+              ${selected?.id === c.id ? html`
+                <div className="detail" style=${{ marginTop: 12 }}>
+                  <div className="meta"><span className="pill">创建 ${selected.created ?? '?'}</span><span className="pill">更新 ${selected.updated ?? '?'}</span></div>
+                  <div className="evidence" style=${{ display: 'block' }}>
+                    <div><b>核心原则</b>：${selected.core.principle || '（未填写）'}</div>
+                    <div><b>适用范围</b>：${selected.core.appliesTo || '（未填写）'}</div>
+                  </div>
+                  <h3>来源场景/原子（${selected.derivedFrom?.length ?? 0}）</h3>
+                  ${selected.derivedFrom?.length ? selected.derivedFrom.map((s) => html`
+                    <div className="entryline" key=${s.id} onClick=${async () => { const r = await j('/api/entries/' + encodeURIComponent(s.id)); if (r.ok) setSource({ id: s.id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '' }); }} title="点击查看来源详情">
+                      <span className="id">${s.id}</span><span className="title">${s.title}</span><span className="pill">${s.status}</span>
+                    </div>`) : html`<div className="hint">还没有来源记录。</div>`}
+                  <pre>${selected.body}</pre>
+                  <div className="row"><button onClick=${() => setSelected(null)}>关闭</button></div>
+                </div>` : null}
+              ${selected?.id === c.id && source ? html`
+                <div className="card" style=${{ marginTop: 12 }}>
+                  <h3>来源：${source.frontmatter.title}</h3>
+                  <div className="meta"><span className="pill">${source.id}</span><span className="pill layer">${layerLabel(layerOf(source))}</span></div>
+                  <pre>${source.body}</pre>
+                  <div className="row"><button onClick=${() => setSource(null)}>关闭来源</button></div>
+                </div>` : null}
+            </div>`)}
+        </div>`}
+    </div>`;
+}
+
 // ---- app shell -----------------------------------------------------------
 function App() {
   const [tab, setTab] = useState('library');
@@ -2105,6 +2179,7 @@ function App() {
   const [distillCount, setDistillCount] = useState(null);
   const [deferredCount, setDeferredCount] = useState(null);
   const [scenarioCount, setScenarioCount] = useState(null);
+  const [coreCount, setCoreCount] = useState(null);
   const [status, setStatus] = useState(null);
 
   const refreshCounts = useCallback(async () => {
@@ -2152,6 +2227,9 @@ function App() {
         <button className=${tab === 'scenarios' ? 'active' : ''} onClick=${() => setTab('scenarios')}>
           场景 ${scenarioCount !== null && scenarioCount > 0 ? html`<span className="count">${scenarioCount}</span>` : null}
         </button>
+        <button className=${tab === 'cores' ? 'active' : ''} onClick=${() => setTab('cores')}>
+          核心 ${coreCount !== null && coreCount > 0 ? html`<span className="count">${coreCount}</span>` : null}
+        </button>
         <button className=${tab === 'distill' ? 'active' : ''} onClick=${() => setTab('distill')}>蒸馏</button>
         <button className=${tab === 'review' ? 'active' : ''} onClick=${() => setTab('review')}>
           蒸馏审核 ${distillCount !== null && distillCount > 0 ? html`<span className="count">${distillCount}</span>` : null}
@@ -2165,6 +2243,7 @@ function App() {
       <main>
         <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}><${MemoryPane} navCount=${setPendingCount} /></div>
         <div className=${'tabpane ' + (tab === 'scenarios' ? 'active' : '')}><${ScenarioPane} active=${tab === 'scenarios'} navCount=${setScenarioCount} /></div>
+        <div className=${'tabpane ' + (tab === 'cores' ? 'active' : '')}><${CorePane} active=${tab === 'cores'} navCount=${setCoreCount} /></div>
         <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
         <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} active=${tab === 'review'} navCount=${setDistillCount} /></div>
         <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} active=${tab === 'deferred'} navCount=${setDeferredCount} /></div>

@@ -118,11 +118,12 @@ scenario_refs: "KNO-000012 KNO-000018"
 
 ### 操作
 
-1. 打开 L2 详情；
-2. 点「晋升为 L3 核心」；
-3. 填写标题、摘要、正文、核心原则、适用范围、来源 refs；
-4. 提交 → pending；
-5. 批准后成为 L3。
+1. 顶部「核心」页可独立查看所有 L3 核心；
+2. 打开 L2 详情；
+3. 点「晋升为 L3 核心」；
+4. 填写标题、摘要、正文、核心原则、适用范围、来源 refs；
+5. 提交 → pending；
+6. 批准后成为 L3；核心页只显示 L3，与场景/原子视图隔离。
 
 ### 核心字段
 
@@ -173,3 +174,4 @@ derived_from: "SCN-000001 SCN-000003"
 - [memory-layers.md](memory-layers.md) — 分层字段与本地优先；
 - [remote-registry.md](remote-registry.md) — 远程仓库/凭据/自动同步；
 - [remote-access.md](remote-access.md) — 其他机器接入中心仓。
+
