@@ -1,6 +1,8 @@
 # 本地记忆分层（L1/L2/L3）
 
 > 本地优先：检索永远先读本地 hub；腾讯 Memory Hub / 中心仓只是补充，不是每次检索的前置依赖。
+>
+> **权威标准见 [05-domain/layer-standard.md](../05-domain/layer-standard.md)**：各层定义、必填字段、晋升规则与 `memhub validate` 校验语义都在那里，本文只列字段速查与本地/远程关系。
 
 ## 分层
 

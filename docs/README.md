@@ -50,9 +50,10 @@
 
 额外阅读：
 
-1. [05-domain/knowledge-types.md](05-domain/knowledge-types.md)
-2. [05-domain/scope-rules.md](05-domain/scope-rules.md)
-3. [05-domain/source-ref-rules.md](05-domain/source-ref-rules.md)
+1. [05-domain/layer-standard.md](05-domain/layer-standard.md) — 知识分层标准（L1/L2/L3 定义、必填字段、晋升规则、校验语义）
+2. [05-domain/knowledge-types.md](05-domain/knowledge-types.md)
+3. [05-domain/scope-rules.md](05-domain/scope-rules.md)
+4. [05-domain/source-ref-rules.md](05-domain/source-ref-rules.md)
 
 ### 发布 / 运维改动
 
