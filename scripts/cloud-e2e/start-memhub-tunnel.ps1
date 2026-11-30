@@ -20,4 +20,4 @@ if ($existing) {
   Write-Host "port $LocalPort already listening — tunnel likely up."
   exit 0
 }
-ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L "${LocalPort}:${RemoteHost}:${RemotePort}" $Alias
+ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -L "${LocalPort}:${RemoteHost}:${RemotePort}" $Alias
