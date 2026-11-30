@@ -1,6 +1,6 @@
 #!/bin/sh
 set -u
-V=0.1.90
+V=0.1.91
 sudo cp "/tmp/agent-memory-hub-$V.tgz" /srv/memhub/dist/
 sudo chmod 644 "/srv/memhub/dist/agent-memory-hub-$V.tgz"
 sudo npm install -g "/tmp/agent-memory-hub-$V.tgz" >/tmp/global-install.log 2>&1
