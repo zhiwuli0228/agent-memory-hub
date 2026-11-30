@@ -4,9 +4,9 @@
 
 **🩹 迁移到「盘符根下的目录」三连修（2026-11-30，v0.1.73）**：用户报告「已经创建 `D:\memory`，迁移仍提示没有权限创建」。排除项：ACL 正常（`D:\memory` 继承 `Authenticated Users:(M)`），且迁移失败不留任何日志（plugin-operations 只有安装、hub 账本无 `hub.migrated`）→ 已修可诊断性。**真正是一串 Windows + Node 行为叠加**，逐层实测定位：① `dirname('D:\memory')` = `'D:\'`，`mkdirSync('D:\', {recursive:true})` 直接 `EPERM: operation not permitted, mkdir 'D:\'`（盘符根不可创建）——旧代码无条件 mkdir 父目录（0.1.72 修：父目录存在就跳过）；② 跨卷（C:→D:）`cpSync` 到**盘符根下**的目标（`D:\x.migrating-*`）报 `EPERM ... 函数不正确`，而同卷或复制进已存在的 `D:\memory` 子项正常（0.1.73 修：改为**逐项复制进目标目录**，不再用同级暂存目录）；③ 目标已存在（空）时不再删除重建，尊重用户创建的空目录，也避免 Explorer 占用导致 EPERM（0.1.70 起）。`EPERM/EACCES/EBUSY` 统一转为可执行提示。测试 +2（盘符根父目录、逐项复制无暂存残留），core 268 + host 26 全绿。**教训**：Windows 上「父目录已存在」不等于 mkdir 幂等成功；跨卷复制不要以盘符根下的新建目录为目标。
 
-**🔐 远程仓库/组/凭据集中管理 + 自动同步（2026-11-30，v0.1.81）**：面板「设置 → 远程仓库与凭据」保存 URL、组、角色、账号、Key、SSH key 路径；账号/Key 写入 `records/federation-secrets.json` 的 AES-256-GCM 密文，列表只回显掩码，复制按钮通过本机 reveal API 取明文。支持自定义组、设为当前中心/个人仓、删除、立即同步；自动同步为 pull-only，默认 300 秒，失败不覆盖本地。API `/api/federation/remotes|groups|auto-sync|sync`。说明：[remote-registry.md](../03-usage/remote-registry.md)。测试 core 277；修复设置页远程仓库卡片的模板闭合，面板不再空白；场景视图关联原子可点击、可绑定 L1。
+**🔐 远程仓库/组/凭据集中管理 + 自动同步（2026-11-30，v0.1.82）**：面板「设置 → 远程仓库与凭据」保存 URL、组、角色、账号、Key、SSH key 路径；账号/Key 写入 `records/federation-secrets.json` 的 AES-256-GCM 密文，列表只回显掩码，复制按钮通过本机 reveal API 取明文。支持自定义组、设为当前中心/个人仓、删除、立即同步；自动同步为 pull-only，默认 300 秒，失败不覆盖本地。API `/api/federation/remotes|groups|auto-sync|sync`。说明：[remote-registry.md](../03-usage/remote-registry.md)。测试 core 277；修复设置页远程仓库卡片的模板闭合，面板不再空白；场景详情在对应 L2 卡片内展开，关联原子可点击并可绑定 L1。
 
-**🧠 本地记忆分层 L1/L2/L3 + 本地优先缓存（2026-11-30，v0.1.81）**：本地检索始终只读本地 hub，离线可用；腾讯 Memory Hub/中心仓只做按需补充。条目 frontmatter 新增 `layer: L1/L2/L3`、`layer_role: atomic/scenario/core`，旧条目默认 L1；面板记忆库新增层过滤与详情层切换，切换会升版本并写账本；`memory_propose`（MCP/DSH）支持 `layer`。L0 原始对话不写 Markdown，只留 `source_refs`。说明：[memory-layers.md](../03-usage/memory-layers.md)。测试 core 275；L1 可批量组织 L2；独立「场景」页展示 L2 时间线与关联原子；L2 详情可编辑场景并晋升 L3；L3 详情可编辑核心原则/适用范围；L3 晋升要求至少 2 个 L2 或 3 条证据；均进 pending 人工审核。
+**🧠 本地记忆分层 L1/L2/L3 + 本地优先缓存（2026-11-30，v0.1.82）**：本地检索始终只读本地 hub，离线可用；腾讯 Memory Hub/中心仓只做按需补充。条目 frontmatter 新增 `layer: L1/L2/L3`、`layer_role: atomic/scenario/core`，旧条目默认 L1；面板记忆库新增层过滤与详情层切换，切换会升版本并写账本；`memory_propose`（MCP/DSH）支持 `layer`。L0 原始对话不写 Markdown，只留 `source_refs`。说明：[memory-layers.md](../03-usage/memory-layers.md)。测试 core 275；L1 可批量组织 L2；独立「场景」页展示 L2 时间线与关联原子；L2 详情可编辑场景并晋升 L3；L3 详情可编辑核心原则/适用范围；L3 晋升要求至少 2 个 L2 或 3 条证据；均进 pending 人工审核。
 
 **☁️ 腾讯 Memory Hub 管理入口（2026-11-30）**：管理入口是已运行的腾讯 Memory Hub Panel `http://43.138.213.197:8125/`（`tdai-memory-hub`，user_key 登录，用户/团队/角色/API Key）；中心仓 `/srv/memhub/central.git` 仍是 Git 数据层。此前误装的 Gitea/3000 已移除；面板 `central-web` 指向 8125。说明：[central-ui.md](../04-development/central-ui.md)。
 
@@ -107,6 +107,7 @@
 3. Step 3：transport——MCP stdio + CLI，四宿主复验
 4. Step 4：审批 + 账本 + `memhub serve` 面板
 5. Step 5：`memhub pack / hook / extract` 注入器/萃取器
+
 
 
 

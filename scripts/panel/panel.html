@@ -2025,32 +2025,9 @@ function ScenarioPane({ active, navCount }) {
     await openScene(selected.id);
     await load();
   };
-
-  if (loading && scenes.length === 0) return html`<${Loading} />`;
-  if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${load} />`;
   const visibleAtoms = allEntries.filter((e) => filter === '' || e.title.includes(filter) || e.id.includes(filter));
-  return html`
-    <div>
-      <div className="toolbar">
-        <span className="hint" style=${{ margin: 0 }}>L2 场景视图：一个场景聚合多条 L1 原子记忆；检索仍走记忆库。</span>
-        <button onClick=${load}>刷新</button>
-      </div>
-      ${scenes.length === 0 ? html`<${Empty} icon="🧩" text="还没有 L2 场景。到记忆库勾选多条 L1，点「从选中 L1 组织 L2 场景」。" />` : html`
-        <div className="fed-grid">
-          ${scenes.map((s) => html`
-            <div className="card" key=${s.id}>
-              <h3>${s.title}</h3>
-              <div className="meta">
-                <span className="pill">${s.id}@v${s.version ?? 1}</span>
-                <span className="pill layer">L2 场景</span>
-                <span className="pill">${s.scope?.level ?? ''}</span>
-              </div>
-              <div className="summary">${s.summary}</div>
-              <div className="row"><button onClick=${() => openScene(s.id)}>查看场景与关联原子</button></div>
-            </div>`)}
-        </div>`}
-      ${selected ? html`
-        <div className="card detail" style=${{ marginTop: 18 }}>
+  const renderDetail = () => selected ? html`
+        <div className="card detail" style=${{ marginTop: 12 }}>
           <h3>${selected.frontmatter.title} <span className="pill layer">L2 场景</span></h3>
           <div className="meta">
             <span className="pill">${selected.id}</span>
@@ -2086,14 +2063,39 @@ function ScenarioPane({ active, navCount }) {
               <div className="row"><button className="primary" onClick=${saveBindings}>保存关联</button><button onClick=${() => setBinding(false)}>取消</button></div>
             </div>` : null}
           <pre>${selected.body}</pre>
-        </div>` : null}
-      ${atom ? html`
-        <div className="card detail" style=${{ marginTop: 18 }}>
+        </div>` : null;
+  const renderAtom = () => atom ? html`
+        <div className="card detail" style=${{ marginTop: 12 }}>
           <h3>${atom.frontmatter.title} <span className="pill layer">L1 原子</span></h3>
           <div className="meta"><span className="pill">${atom.id}</span><span className="pill type">${typeLabel(atom.frontmatter.type)}</span></div>
           <pre>${atom.body}</pre>
           <div className="row"><button onClick=${() => setAtom(null)}>关闭原子详情</button></div>
-        </div>` : null}
+        </div>` : null;
+
+  if (loading && scenes.length === 0) return html`<${Loading} />`;
+  if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${load} />`;
+  return html`
+    <div>
+      <div className="toolbar">
+        <span className="hint" style=${{ margin: 0 }}>L2 场景视图：一个场景聚合多条 L1 原子记忆；检索仍走记忆库。</span>
+        <button onClick=${load}>刷新</button>
+      </div>
+      ${scenes.length === 0 ? html`<${Empty} icon="🧩" text="还没有 L2 场景。到记忆库勾选多条 L1，点「从选中 L1 组织 L2 场景」。" />` : html`
+        <div className="fed-grid">
+          ${scenes.map((s) => html`
+            <div className="card" key=${s.id}>
+              <h3>${s.title}</h3>
+              <div className="meta">
+                <span className="pill">${s.id}@v${s.version ?? 1}</span>
+                <span className="pill layer">L2 场景</span>
+                <span className="pill">${s.scope?.level ?? ''}</span>
+              </div>
+              <div className="summary">${s.summary}</div>
+              <div className="row"><button onClick=${() => openScene(s.id)}>查看场景与关联原子</button></div>
+              ${selected?.id === s.id ? renderDetail() : null}
+              ${selected?.id === s.id ? renderAtom() : null}
+            </div>`)}
+        </div>`}
     </div>`;
 }
 // ---- app shell -----------------------------------------------------------
@@ -2176,5 +2178,6 @@ ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
 </script>
 </body>
 </html>
+
 
 
