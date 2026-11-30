@@ -195,6 +195,24 @@ export class TencentClient {
     )
   }
 
+  /**
+   * 追加「用户 + 助手」成对消息。腾讯 L1 抽取器只对成对对话产出场景
+   * （单条 user 消息 → l1-empty/empty_scenes，抽取 0 条）。ADR-0035
+   * push 用成对写入保证知识能异步抽取为 L1，其它机器 pull 后可见。
+   */
+  async addConversationTurn(sessionId: string, userContent: string, assistantContent: string): Promise<unknown> {
+    return this.post<unknown>(
+      '/v3/conversation/add',
+      this.isolation({
+        session_id: sessionId,
+        messages: [
+          { role: 'user', content: userContent },
+          { role: 'assistant', content: assistantContent },
+        ],
+      }),
+    )
+  }
+
   /** 读取 L0 会话消息。 */
   async queryConversation(sessionId: string, limit = 20): Promise<unknown> {
     return this.post<unknown>('/v3/conversation/query', this.isolation({ session_id: sessionId, limit }))

@@ -155,6 +155,11 @@ function renderPushBody(entry: Pick<OutboxEntry, 'target' | 'scope' | 'title' | 
   ].join('\n')
 }
 
+/** 助手应答：很短、不引入新事实，只为让腾讯 L1 抽取器产出场景。 */
+function renderAck(entry: Pick<OutboxEntry, 'target' | 'title'>): string {
+  return `已记录这条${entry.target === 'private' ? '个人' : '团队'}记忆：${entry.title}。`
+}
+
 function formatScopeShort(scope: unknown): string {
   if (scope === null || typeof scope !== 'object') return 'unknown'
   const value = scope as { level?: string; workspaceId?: string; id?: string }
@@ -238,7 +243,7 @@ export async function tencentPush(root: string): Promise<TencentPushResult> {
         continue
       }
       try {
-        await client.addConversation(sessionFor(entry.target, entry.id), 'user', renderPushBody(entry))
+        await client.addConversationTurn(sessionFor(entry.target, entry.id), renderPushBody(entry), renderAck(entry))
         pushed += 1
         pushedSet.add(entry.id)
       } catch (error) {
@@ -277,7 +282,7 @@ export async function tencentPush(root: string): Promise<TencentPushResult> {
         at: new Date().toISOString(),
       }
       try {
-        await client.addConversation(sessionFor(target, entry.frontmatter.id), 'user', renderPushBody(op))
+        await client.addConversationTurn(sessionFor(target, entry.frontmatter.id), renderPushBody(op), renderAck(op))
         pushed += 1
         pushedSet.add(entry.frontmatter.id)
       } catch (error) {
