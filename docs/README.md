@@ -103,6 +103,13 @@ docs/
 3. [03-usage/scheduled-extraction.md](03-usage/scheduled-extraction.md) — 定时萃取循环与团队协作闭环
 4. [examples/](../examples/) — 参考服务端 `memory-hub-server.mjs`、参考发布脚本 `push-to-hub.mjs`
 
+## 记忆构建与远程接入（2026-11-30）
+
+- [03-usage/memory-construction.md](03-usage/memory-construction.md) — L1 原子 → L2 场景 → L3 核心的构建、批量组织、关联原子、晋升规则与审核流程
+- [03-usage/remote-access.md](03-usage/remote-access.md) — 新机器接入、中心仓/个人仓、腾讯 Memory Hub 8125、账号/Key、组、自动同步与 Git 写入规则
+- [03-usage/memory-layers.md](03-usage/memory-layers.md) — 本地 L1/L2/L3 字段与本地优先
+- [03-usage/remote-registry.md](03-usage/remote-registry.md) — 远程仓库注册表、凭据加密、自动同步 API
+
 ## 定时蒸馏（ADR-0031）入口
 
 - [01-architecture/decisions/ADR-0031-scheduled-distillation.md](01-architecture/decisions/ADR-0031-scheduled-distillation.md) — 配置在面板、执行在宿主、审核独立队列、水位事务

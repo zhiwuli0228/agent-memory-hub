@@ -1,0 +1,184 @@
+# 远程接入流程（中心仓 / 个人仓 / 腾讯 Memory Hub）
+
+> 用途：把一台新机器接入现有记忆体系；把远程仓库、账号、Key 集中到面板。
+> 当前环境：腾讯云 `43.138.213.197`，账号 `lizhiwu`。
+
+## 1. 三层数据关系
+
+```text
+本地 hub
+  .git            → central.git      共享 L1/L2/L3
+  .git-personal   → personal/<user>.git  个人私有 L2/L3
+
+腾讯 Memory Hub 8125
+  → 运行时 L0/L1/L2、团队、Agent、Skill、账号
+  → 与 Git 中心仓不是同一份数据
+
+GitHub memory-hub-data
+  → 旧备份，remote 名 backup，不是中心仓
+```
+
+不要把 8125 里的运行时记忆和 Git 的 100 条 Markdown 当成同一份。
+
+## 2. 新机器接入（同一用户 lizhiwu）
+
+### 2.1 生成密钥
+
+在新机器：
+
+```powershell
+ssh-keygen -t ed25519 -N "" -C "lizhiwu@new-machine" -f "$env:USERPROFILE\.ssh\amh_lizhiwu_ed25519"
+Get-Content "$env:USERPROFILE\.ssh\amh_lizhiwu_ed25519.pub"
+```
+
+把公钥交给管理员，加入云端 `/home/lizhiwu/.ssh/authorized_keys`。
+不要复制其他机器的私钥。
+
+### 2.2 SSH 配置
+
+```text
+Host memhub-lizhiwu
+  HostName 43.138.213.197
+  HostKeyAlias 43.138.213.197
+  User lizhiwu
+  IdentityFile C:/Users/<你>/.ssh/amh_lizhiwu_ed25519
+  IdentitiesOnly yes
+```
+
+验证：
+
+```powershell
+ssh memhub-lizhiwu whoami
+```
+
+### 2.3 安装/初始化
+
+DSH 用户可直接装插件；独立 CLI：
+
+```powershell
+npm i -g agent-memory-hub
+memhub init --root C:\memhub\lizhiwu
+```
+
+已有 hub 则跳过 `init`。
+
+### 2.4 配置两个 Git 远程
+
+```powershell
+memhub sync init --root C:\memhub\lizhiwu --remote memhub-lizhiwu:/srv/memhub/central.git
+memhub sync pull --root C:\memhub\lizhiwu
+
+memhub personal init --root C:\memhub\lizhiwu --remote memhub-lizhiwu:/srv/memhub/personal/lizhiwu.git
+memhub personal sync --root C:\memhub\lizhiwu
+```
+
+或在面板：
+
+```text
+设置 → 手动配置远程仓库
+中心仓：memhub-lizhiwu:/srv/memhub/central.git
+个人仓：memhub-lizhiwu:/srv/memhub/personal/lizhiwu.git
+```
+
+## 3. 面板集中管理
+
+「设置 → 远程仓库与凭据」支持：
+
+- 名称、URL、角色（central/personal/backup）、组；
+- 账号、Key / token、SSH 私钥路径；
+- 设为当前中心/个人仓；
+- 复制账号/Key 明文；
+- 删除/编辑；
+- 自动同步开关、立即同步。
+
+默认组：
+
+```text
+personal / team / department / backup
+```
+
+可新增自定义组。
+
+### 凭据安全
+
+```text
+records/federation.json          配置（gitignored）
+records/federation-secrets.json  账号/Key AES-256-GCM 密文
+records/.federation.key          本机随机密钥
+```
+
+- 列表只显示掩码；
+- 复制按钮通过本机 loopback `reveal` API 临时解密；
+- 明文不写入 Git、日志或远程；
+- 换机器需要重新配置/拷贝凭据。
+
+## 4. 自动同步
+
+- 面板开启后默认 300 秒；
+- 只 **pull**，不自动 push；
+- 失败不覆盖本地；
+- 使用当前 active 的 central/personal 远程；
+- 支持 `sshKeyPath` 作为 `GIT_SSH_COMMAND`；
+- API：`POST /api/federation/sync`。
+
+手动：
+
+```powershell
+memhub sync pull --root C:\memhub\lizhiwu
+memhub personal sync --root C:\memhub\lizhiwu
+```
+
+## 5. Git 写入规则
+
+- 成员推分支：
+
+```powershell
+memhub sync push --root <hub> --branch lizhiwu/<topic>
+```
+
+- 中心仓 `pre-receive`：
+  - 成员直推 master → 拒绝；
+  - 成员改 `knowledge/department/` → 拒绝；
+  - `knowledge-private/`、`.git-personal/` → 拒绝；
+- 管理员审查后合并 master；
+- 个人仓只属于本人，不同用户不能共用一个 personal 仓。
+
+## 6. 腾讯 Memory Hub（8125）
+
+入口：
+
+```text
+http://43.138.213.197:8125/
+```
+
+用途：
+
+- 用户/团队/角色；
+- user_key / API Key；
+- 运行时 L0/L1/L2；
+- Agent / Skill。
+
+它**不是** Git 中心仓的 Web 文件浏览器；Git 中心仓仍是：
+
+```text
+memhub-lizhiwu:/srv/memhub/central.git
+```
+
+## 7. 验证清单
+
+```text
+[ ] ssh memhub-lizhiwu whoami → lizhiwu
+[ ] 中心仓 pull 成功
+[ ] 个人仓 personal sync 成功
+[ ] 面板远程列表显示掩码
+[ ] 复制账号/Key 明文成功
+[ ] 自动同步开关可见
+[ ] 本地检索可用（离线）
+[ ] 成员分支 push 后由管理员合并
+```
+
+相关文档：
+
+- [memory-construction.md](memory-construction.md) — L1/L2/L3 构建；
+- [memory-layers.md](memory-layers.md) — 本地分层与本地优先；
+- [remote-registry.md](remote-registry.md) — 远程仓库/凭据 API。
