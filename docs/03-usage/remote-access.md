@@ -33,6 +33,21 @@ GitHub memory-hub-data
 - `pull` 把本人私仓 L1/L2 增量转为本地 pending 候选（人工批准才入库）；
 - user_key 加密存 `records/tencent-secrets.json`，不落明文；默认零网络（未启用不发请求）。
 
+### 数据面访问（必须的 SSH 隧道）
+
+腾讯 MemoryCore（8420，即 `/v3/*` 数据面）只监听云主机回环，公网安全组未放行 —— 任何机器的 hub 要 push/pull TencentDB，必须先建 SSH 本地转发，并把 `tencent.url` 配成 `http://127.0.0.1:8420`：
+
+```powershell
+# 后台常驻（脚本见 scripts/cloud-e2e/start-memhub-tunnel.ps1）
+powershell -WindowStyle Hidden -File scripts\cloud-e2e\start-memhub-tunnel.ps1
+# 等价命令：ssh -o BatchMode=yes -N -L 8420:127.0.0.1:8420 memhub-lizhiwu
+```
+
+- 隧道是本机到 `43.138.213.197` 的加密通道，memory 数据不经过公网明文；
+- 建议开机自启（任务计划程序）或与 DSH 一起常驻；隧道断了 push 会进 outbox，隧道恢复后自动重放；
+- 面板「设置 → 腾讯 TencentDB 数据面」填 `url=http://127.0.0.1:8420`、`user_id=<本人>`、user_key，勾选「推私仓」保存启用；
+- 管理员 hub 额外填 `team_id` 并勾选「管理员 + 推公共仓」。
+
 不要把 8125 里的运行时记忆和 Git 的 100 条 Markdown 当成同一份。
 
 ## 2. 新机器接入（同一用户 lizhiwu）
