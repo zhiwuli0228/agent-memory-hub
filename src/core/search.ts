@@ -1,6 +1,7 @@
 import { listEntries } from './store.js'
 import type { KnowledgeEntry } from './store.js'
 import type { KnowledgeScope } from './types.js'
+import { memoryLayer, memoryRole } from './layers.js'
 
 /**
  * Search: CJK bigram + ASCII word tokenization over an in-memory inverted
@@ -152,6 +153,10 @@ export interface SearchHit {
   type: string
   status: string
   title: string
+  /** Memory layer the entry belongs to (L1 / L2 / L3). */
+  layer?: string
+  /** Memory role (atomic / scenario / core). */
+  layerRole?: string
   /** L0: one-line abstract. */
   abstract: string
   score: number
@@ -238,6 +243,8 @@ function toHit(doc: IndexedDoc, score: number, detail: DetailLevel): SearchHit {
     type: fm.type,
     status: fm.status,
     title: fm.title,
+    layer: memoryLayer(fm),
+    layerRole: memoryRole(fm),
     abstract: firstLine(fm.summary, 80),
     score: Math.round(score * 1000) / 1000,
     scope: fm.scope,

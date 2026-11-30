@@ -430,6 +430,10 @@ function MemoryPane({ navCount }) {
   const [batchOutcome, setBatchOutcome] = useState('');
   const [detail, setDetail] = useState(null); // { id, frontmatter, body, path }
   const [editing, setEditing] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState([]);
+  const [searchInfo, setSearchInfo] = useState(null);
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [reason, setReason] = useState('');
@@ -562,12 +566,23 @@ function MemoryPane({ navCount }) {
   };
 
   const doSearch = async () => {
-    if (!q.trim()) { refresh(); return; }
+    const query = q.trim();
+    if (!query) { clearSearch(); return; }
     setLoading(true); setErr(null); setDetail(null);
-    const r = await j('/api/search?q=' + encodeURIComponent(q.trim()));
+    const r = await j('/api/search?q=' + encodeURIComponent(query));
     if (!r.ok) { setErr({ title: '搜索失败', detail: r.data?.error ?? ('HTTP ' + r.status) }); setLoading(false); return; }
-    setEntries(r.data.hits.map((h) => ({ id: h.id, title: h.title, type: h.type, status: h.status, version: h.version })));
+    const hits = r.data.hits ?? [];
+    setSearchHits(hits.map((h) => ({ id: h.id, title: h.title, type: h.type, status: h.status, version: h.version, layer: h.layer ?? layerOf(h), layerRole: h.layerRole, score: h.score, summary: h.summary })));
+    setSearching(true);
+    setSearchQuery(query);
+    setSearchInfo({ q: query, count: hits.length });
+    // 命中只显示搜索结果的 L1/L2/L3，不被旧的状态/类型/层过滤条件滤掉
+    setStatusFilter('all'); setTypeFilter('all'); setLayerFilter('all');
     setLoading(false);
+  };
+  const clearSearch = () => {
+    setSearching(false); setSearchQuery(''); setSearchHits([]); setSearchInfo(null); setQ('');
+    refresh();
   };
   const openEntry = async (id) => {
     const r = await j('/api/entries/' + encodeURIComponent(id));
@@ -724,8 +739,14 @@ function MemoryPane({ navCount }) {
     refresh();
   };
 
-  const pendingItems = pending.map((p) => ({ ...p, kind: 'pending' }));
-  const entryItems = entries.map((e) => ({ ...e, kind: 'entry' }));
+  // 已审核的 L2/L3 不再平铺进「记忆库」：它们分别是「场景」页与「核心」页的主体，
+  // 记忆库只保留 L1 原子 + 待审核提案 + 已废弃/已取代（可在本页恢复或删除）。
+  const pendingItems = searching ? [] : pending.map((p) => ({ ...p, kind: 'pending' }));
+  const entryItems = searching
+    ? searchHits.map((h) => ({ ...h, kind: 'entry' }))
+    : entries
+        .filter((e) => !(e.status === 'accepted' && (layerOf(e) === 'L2' || layerOf(e) === 'L3')))
+        .map((e) => ({ ...e, kind: 'entry' }));
   const counts = { all: pendingItems.length + entryItems.length, pending: pendingItems.length };
   for (const e of entryItems) {
     const s = e.status ?? 'accepted';
@@ -762,7 +783,7 @@ function MemoryPane({ navCount }) {
         <input type="text" className="grow" placeholder="BM25 检索记忆库…（Enter 搜索）" value=${q}
           onChange=${(e) => setQ(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') doSearch(); }} />
         <button onClick=${doSearch}>搜索</button>
-        <button onClick=${refresh}>刷新</button>
+        <button onClick=${() => { if (searching) clearSearch(); else refresh(); }}>刷新</button>
       </div>
 
       <${StatusNav} active=${statusFilter} counts=${counts} onPick=${setStatusFilter} />
@@ -775,12 +796,18 @@ function MemoryPane({ navCount }) {
           ${buckets.map((b) => html`<button key=${b.key} className=${'chip ' + (typeFilter === b.key ? 'active' : '')} onClick=${() => setTypeFilter(b.key)}>${b.label}<span className="n">${b.count}</span></button>`)}
         </div>` : null}
 
+      ${searchInfo ? html`
+        <div className="batchbar">
+          <span className="selinfo">🔎 搜索「<b>${searchInfo.q}</b>」：命中 <b>${searchInfo.count}</b> 条</span>
+          <button className="ghost" onClick=${clearSearch}>清除搜索</button>
+        </div>` : null}
+
       <div className="chiprow">
         <span className="lbl">层</span>
         <button className=${'chip ' + (layerFilter === 'all' ? 'active' : '')} onClick=${() => setLayerFilter('all')}>全部<span className="n">${typeFiltered.length}</span></button>
         ${layers.map((b) => html`<button key=${b.key} className=${'chip ' + (layerFilter === b.key ? 'active' : '')} onClick=${() => setLayerFilter(b.key)}>${b.label}<span className="n">${b.count}</span></button>`)}
       </div>
-      <div className="hint">本地缓存优先：检索只读本地 hub，离线可用；腾讯 Memory Hub / 中心仓通过同步补充，不阻塞本地使用。L0 原始对话不写入本地 Markdown。</div>
+      <div className="hint">本地缓存优先：检索只读本地 hub，离线可用；腾讯 Memory Hub / 中心仓通过同步补充，不阻塞本地使用。L0 原始对话不写入本地 Markdown。已审核的 L2 场景在「场景」页、L3 核心在「核心」页，不在此平铺。</div>
 
       ${selectedL1.size > 0 ? html`
         <div className="batchbar">
