@@ -7,15 +7,19 @@
 
 ```text
 本地 hub
-  .git            → central.git      共享 L1/L2/L3
+  .git            → central.git      共享 L1/L2/L3（腾讯云，团队级权威）
   .git-personal   → personal/<user>.git  个人私有 L2/L3
+  backup          → GitHub memory-hub-data  团队/部门级共享备份
+                      （admin 统一推送，成员选择性接入）
 
-腾讯 Memory Hub 8125
-  → 运行时 L0/L1/L2、团队、Agent、Skill、账号
+腾讯 Memory Hub 8125（TencentDB）
+  → 运行时私仓（个人）+ 公共仓（团队），L0/L1/L2、Agent、Skill、账号
   → 与 Git 中心仓不是同一份数据
 
 GitHub memory-hub-data
-  → 旧备份，remote 名 backup，不是中心仓
+  → role=backup：自动同步（autoSync.pushBackup）与每次审核入库/更新后自动推送；
+  → 由管理员统一推送，团队成员用 `sync init --remote git@github.com:zhiwuli0228/memory-hub-data.git` 选择性接入；
+  → 不是中心仓，中心权威仍是腾讯云 central.git。
 ```
 
 不要把 8125 里的运行时记忆和 Git 的 100 条 Markdown 当成同一份。

@@ -32,6 +32,8 @@ export interface FederationAutoSync {
   enabled: boolean
   intervalSeconds: number
   direction: 'pull'
+  /** Also push master to the role=backup remote after each pull (GitHub backup, admin-pushed). */
+  pushBackup: boolean
 }
 
 export interface FederationRegistry {
@@ -118,6 +120,7 @@ export function readFederationRegistry(root: string): FederationRegistry {
         enabled: raw.autoSync?.enabled === true,
         intervalSeconds: Math.max(30, Math.min(86400, Number(raw.autoSync?.intervalSeconds) || 300)),
         direction: 'pull',
+        pushBackup: raw.autoSync?.pushBackup === true,
       },
     }
   } catch {
@@ -131,7 +134,7 @@ function defaultRegistry(): FederationRegistry {
     groups: DEFAULT_GROUPS,
     remotes: [],
     active: { central: null, personal: null },
-    autoSync: { enabled: false, intervalSeconds: 300, direction: 'pull' },
+    autoSync: { enabled: false, intervalSeconds: 300, direction: 'pull', pushBackup: false },
   }
 }
 
@@ -269,6 +272,7 @@ export function saveAutoSync(root: string, input: Partial<FederationAutoSync>): 
     enabled: input.enabled === true,
     intervalSeconds: Math.max(30, Math.min(86400, Number(input.intervalSeconds) || registry.autoSync.intervalSeconds)),
     direction: 'pull',
+    pushBackup: input.pushBackup === true,
   }
   writeRegistry(root, registry)
   return registry.autoSync

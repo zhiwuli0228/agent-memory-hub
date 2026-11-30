@@ -1813,8 +1813,8 @@ function SettingsPane({ active }) {
     if (!r.ok) { toast('删除失败', 'err'); return; }
     toast('已删除', 'ok'); reloadRemotes();
   };
-  const saveAuto = async (enabled, intervalSeconds) => {
-    const r = await j('/api/federation/auto-sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, intervalSeconds }) });
+  const saveAuto = async (enabled, intervalSeconds, pushBackup) => {
+    const r = await j('/api/federation/auto-sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, intervalSeconds, pushBackup: pushBackup === true }) });
     if (!r.ok) { toast('自动同步保存失败', 'err'); return; }
     setRemoteData((d) => ({ ...d, autoSync: r.data.autoSync }));
     toast(enabled ? '自动同步已开启' : '自动同步已关闭', 'ok');
@@ -1985,9 +1985,11 @@ function SettingsPane({ active }) {
         <div className="row"><input className="grow" type="text" placeholder="SSH 私钥路径（可选，不保存私钥内容）" value=${remoteForm.sshKeyPath} onChange=${(e) => setRemoteForm({ ...remoteForm, sshKeyPath: e.target.value })} /></div>
         <div className="row"><button className="primary" onClick=${saveRemote} disabled=${savingRemote}>${savingRemote ? '保存中…' : '保存远程'}</button>${editingRemote ? html`<button onClick=${() => { setEditingRemote(null); setRemoteForm({ name: '', url: '', role: 'central', group: 'team', account: '', secret: '', sshKeyPath: '' }); }}>取消编辑</button>` : null}</div>
         <div className="fed-server" style=${{ marginTop: 14 }}>
-          <b>自动同步</b>：每 ${remoteData.autoSync?.intervalSeconds ?? 300} 秒 pull 一次。
-          <button style=${{ marginLeft: 8 }} onClick=${() => saveAuto(!(remoteData.autoSync?.enabled === true), remoteData.autoSync?.intervalSeconds ?? 300)}>${remoteData.autoSync?.enabled ? '关闭自动同步' : '开启自动同步'}</button>
+          <b>自动同步</b>：每 ${remoteData.autoSync?.intervalSeconds ?? 300} 秒 pull 一次${remoteData.autoSync?.pushBackup === true ? '，并推送 GitHub 备份' : ''}。
+          <button style=${{ marginLeft: 8 }} onClick=${() => saveAuto(!(remoteData.autoSync?.enabled === true), remoteData.autoSync?.intervalSeconds ?? 300, remoteData.autoSync?.pushBackup === true)}>${remoteData.autoSync?.enabled ? '关闭自动同步' : '开启自动同步'}</button>
+          <button style=${{ marginLeft: 6 }} onClick=${() => saveAuto(remoteData.autoSync?.enabled === true, remoteData.autoSync?.intervalSeconds ?? 300, !(remoteData.autoSync?.pushBackup === true))}>${remoteData.autoSync?.pushBackup === true ? '关闭 GitHub 备份推送' : '开启 GitHub 备份推送'}</button>
           <button style=${{ marginLeft: 6 }} onClick=${async () => { const r = await j('/api/federation/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); if (r.ok) { toast(r.data.ok ? '同步完成' : '同步有失败，见详情', r.data.ok ? 'ok' : 'err'); load(); } else toast('同步失败', 'err'); }}>立即同步</button>
+          <div className="hint" style=${{ marginTop: 4 }}>备份推送把 master 推到 role=backup 的远端（如 GitHub memory-hub-data），由管理员统一推送、成员选择性接入；审核入库/更新后也会自动触发。</div>
         </div>
       </div>
 

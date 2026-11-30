@@ -41,7 +41,7 @@ import {
   setActiveRemote,
   upsertRemote,
 } from '../core/federation-registry.js'
-import { syncOnce } from '../core/federation-runner.js'
+import { pushBackupAsync, syncOnce } from '../core/federation-runner.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
 
 /**
@@ -474,6 +474,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         const autoSync = saveAutoSync(state.hubRoot, {
           ...(typeof body?.['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
           ...(typeof body?.['intervalSeconds'] === 'number' ? { intervalSeconds: body['intervalSeconds'] } : {}),
+          ...(typeof body?.['pushBackup'] === 'boolean' ? { pushBackup: body['pushBackup'] } : {}),
         })
         return ok({ autoSync })
       }
@@ -866,6 +867,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         })
         state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
         state.metrics = emptyMetrics(state.index)
+        pushBackupAsync(state.hubRoot)
         return ok({ deprecated: deprecateMatch[1] ?? '', reason, git: autoCommit(state.hubRoot, `deprecate: ${deprecateMatch[1]} (${reason})`) })
       })
     }
@@ -951,6 +953,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         )
         state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
         state.metrics = emptyMetrics(state.index)
+        pushBackupAsync(state.hubRoot)
         return ok({ updated: updated.id, version: updated.version, layer: requestedLayer ?? memoryLayer(existing.frontmatter), git: autoCommit(state.hubRoot, `update: ${updated.id}@v${updated.version}`) })
       })
     }
@@ -1094,6 +1097,9 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
     state.metrics = emptyMetrics(state.index)
     // A distillation batch is closed once none of its proposals are pending.
     closeReviewedRuns(state.hubRoot)
+    // Approved entries land in knowledge/ (already auto-committed per entry);
+    // fire the GitHub backup push so the shared tier is fresh after review.
+    pushBackupAsync(state.hubRoot)
     const failed = results.some((r) => r.error !== undefined)
     return { status: failed ? 207 : 200, body: { results } }
   })

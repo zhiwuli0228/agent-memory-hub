@@ -29,7 +29,8 @@ personal / team / department / backup
 - 开启/关闭自动同步；
 - 间隔默认 300 秒；
 - 「立即同步」触发一次；
-- 自动同步只做 **pull**；不会自动 push，也不会强制覆盖 diverged 本地分支。
+- 自动同步默认只做 **pull**；不会强制覆盖 diverged 本地分支；
+- 开启「GitHub 备份推送」（`autoSync.pushBackup`）后，每个同步周期与每次审核入库/更新后会把 `master` 推到 **role=backup** 的远端（当前为 GitHub `memory-hub-data`）。备份推送由管理员统一开启，成员默认关闭。
 
 本地仍是缓存/工作副本，远程失败不阻塞本地检索、审批和编辑。
 

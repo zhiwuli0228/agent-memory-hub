@@ -8,12 +8,13 @@
 | # | 仓库 | 角色 | 可见性 / 权限 | 状态 |
 |---|------|------|--------------|------|
 | 1 | `zhiwuli0228/agent-memory-hub` | **组件源码仓**：CLI（memhub）、MCP server、DSH 插件（host/dsh）、测试、ADR 文档 | public（npm Trusted Publisher 从 tag 自动发版） | 活跃 |
-| 2 | `zhiwuli0228/memory-hub` | **中心数据仓（唯一权威）**：团队 + 部门的共享知识，仓内分 department / groups 两层 | private；协作者 = 团队 + 部门成员 | 活跃 |
-| 3 | 个人云备份仓（每人一个，自建，建议命名 `memory-hub-<user>`） | 个人层**权威**：全量镜像（含 knowledge-private/）；**同一人在多台机器的同步枢纽** | private；**仅本人** | 可选，用户自管 |
-| 4 | `zhiwuli0228/memory-hub-data` | **上一代**（dsh-memory-hub 0.7.0 / 腾讯 v2.0.1-beta）的中心仓 | private | **存档**，内容未迁移未修改 |
-| 5 | `zhiwuli0228/memory-hub-frontend`、`-dept` | 本次联邦**验证期**的临时测试仓 | private | 退役 / 闲置（dept 若未来重启部门级聚合可复用） |
+| 2 | 腾讯云 `43.138.213.197:/srv/memhub/central.git` | **中心仓（团队级权威）**：团队 + 部门共享知识，仓内分 department / groups 两层；成员推分支、管理员合入 master | private；SSH 账号 + pre-receive 钩子（ADR-0034） | 活跃 |
+| 3 | 腾讯云 `43.138.213.197:/srv/memhub/personal/<user>.git` | 个人层**权威**：全量镜像（含 knowledge-private/）；同一人多机同步枢纽 | private；每人一把独立 SSH Key | 活跃 |
+| 4 | GitHub `zhiwuli0228/memory-hub-data` | **团队/部门级共享备份仓**：role=backup，**管理员统一推送**，成员选择性接入；自动同步与每次审核入库/更新后自动 push | private | 活跃（原上一代中心仓，已转为备份） |
+| 5 | TencentDB（腾讯 Memory Hub `43.138.213.197:8125`） | **运行时数据面**：私仓（个人）+ 公共仓（团队），L0/L1/L2、Agent、Skill、账号 | 由腾讯产品管理 | 活跃，与 Git 不是同一份数据 |
+| 6 | `zhiwuli0228/memory-hub`、`-frontend`、`-dept` | 上一代中心仓 / 验证期临时测试仓 | private | 退役 / 闲置 |
 
-**仓的分工一句话**：1 号是"程序"，2 号是"团队与部门共享知识的唯一权威"，3 号是"每个人自己的私有备份"，4、5 号是历史遗产。**数据权威只有一个：memory-hub**。
+**仓的分工一句话**：1 号是"程序"，2 号是"团队与部门共享知识的唯一权威"，3 号是"每个人自己的私有备份"，4 号是"团队/部门级 GitHub 备份（admin 推送、成员按需接入）"，5 号是"腾讯运行时数据面"。Git 数据权威只有一个：腾讯云 central.git。
 
 ## 2. 中心仓目录结构（`memory-hub`）
 
