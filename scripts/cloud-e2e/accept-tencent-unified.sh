@@ -61,11 +61,13 @@ RC=$("$MEMHUB" tencent pull --root "$HUB" --json 2>/dev/null)
 grep_ok '"ok": true' "$RC"; check "C1 pull ok" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
 NPRO=$(ls "$HUB"/pending/ 2>/dev/null | grep -c '^PRO-')
 [ "$NPRO" -ge 1 ]; check "C2 pending 候选 >=1（实际 $NPRO）" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
-P=$(ls "$HUB"/pending/ 2>/dev/null | grep '^PRO-' | head -1)
-if [ -n "$P" ]; then
-  grep -q 'note:tencent:' "$HUB/pending/$P"; check "C3 候选带腾讯来源引用" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
-  grep -q 'level: private' "$HUB/pending/$P"; check "C4 候选为个人作用域" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
-  grep -q '统一账号验收-私仓条目' "$HUB/pending/$P"; check "C5 候选内容来自本轮推送（成对抽取生效）" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
+MATCH=$(grep -l '统一账号验收-私仓条目' "$HUB"/pending/PRO-* 2>/dev/null | head -1)
+if [ -n "$MATCH" ]; then
+  check "C3 本轮成对推送已抽成 L1 并被拉到（${MATCH##*/}）" PASS
+  grep -q 'note:tencent:' "$MATCH"; check "C4 候选带腾讯来源引用" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
+  grep -q 'level: private' "$MATCH"; check "C5 候选为个人作用域" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
+else
+  check "C3 本轮成对推送已抽成 L1 并被拉到" FAIL
 fi
 
 echo "== 5. 幂等重推 =="
