@@ -448,6 +448,7 @@ function MemoryPane({ navCount }) {
   const [createRefs, setCreateRefs] = useState('');
   const [corePrinciple, setCorePrinciple] = useState('');
   const [coreAppliesTo, setCoreAppliesTo] = useState('');
+  const [coreDerivedRefs, setCoreDerivedRefs] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -594,6 +595,7 @@ function MemoryPane({ navCount }) {
     setScenarioRefs((r.data.scenario?.refs ?? []).map((x) => x.id).join(' '));
     setCorePrinciple(r.data.core?.principle ?? '');
     setCoreAppliesTo(r.data.core?.appliesTo ?? '');
+    setCoreDerivedRefs((r.data.derivedFrom ?? []).map((x) => x.id).join(' '));
     setCreateKind(null);
     setEditing(false);
   };
@@ -627,9 +629,10 @@ function MemoryPane({ navCount }) {
     openEntry(detail.id);
   };
   const saveCore = async () => {
+    const derivedFrom = coreDerivedRefs.split(/[\s,]+/).filter(Boolean);
     const r = await j('/api/entries/' + encodeURIComponent(detail.id) + '/update', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ core: { principle: corePrinciple, appliesTo: coreAppliesTo } }),
+      body: JSON.stringify({ core: { principle: corePrinciple, appliesTo: coreAppliesTo, derivedFrom } }),
     });
     if (!r.ok) { toast('核心保存失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
     toast('核心信息已保存 · v' + (r.data.version ?? '?'), 'ok');
@@ -941,7 +944,10 @@ function MemoryPane({ navCount }) {
                 <div><b>核心记忆 L3</b> —— 原则/模板/稳定决策，必须有来源场景：</div>
                 <label>核心原则</label><input type="text" value=${corePrinciple} onChange=${(e) => setCorePrinciple(e.target.value)} placeholder="一句话原则" />
                 <label>适用范围</label><input type="text" value=${coreAppliesTo} onChange=${(e) => setCoreAppliesTo(e.target.value)} placeholder="例如：线上故障 / 网关" />
-                <div className="hint">来源场景/原子见下方「被蒸馏来源」；L3 由 L2 晋升，不直接从 L1 创建。</div>
+                <label>来源证据 ID（derived_from，空格或逗号分隔）</label>
+                <input type="text" value=${coreDerivedRefs} onChange=${(e) => setCoreDerivedRefs(e.target.value)} placeholder="SCN-000001 SCN-000003" />
+                ${detail.derivedFrom?.length ? html`<div className="summary">当前来源：${detail.derivedFrom.map((s) => `${s.id} ${s.title}`).join(' / ')}</div>` : null}
+                <div className="hint">L3 由 ≥2 个 L2 场景或 ≥3 条重复证据晋升；来源场景/原子见下方。</div>
                 <div className="row" style=${{ marginTop: 8 }}><button onClick=${saveCore}>保存核心信息</button></div>
               </div>` : null}
             ${layerOf(detail) === 'L1' ? html`<div className="row" style=${{ margin: '8px 0' }}><button onClick=${beginScenario}>组织为 L2 场景</button></div>` : null}

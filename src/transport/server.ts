@@ -919,6 +919,15 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
       if (coreInput !== undefined) {
         if (typeof coreInput['principle'] === 'string') extraUpdates['core_principle'] = coreInput['principle']
         if (typeof coreInput['appliesTo'] === 'string') extraUpdates['core_applies_to'] = coreInput['appliesTo']
+        // derived_from is the L3 evidence chain (layer standard §3). Editors
+        // fill it after the fact, so the update path must accept it too.
+        if (coreInput['derivedFrom'] !== undefined) {
+          const derived = idList(coreInput['derivedFrom'])
+          for (const ref of derived) {
+            try { getEntry(state.hubRoot, ref) } catch { return bad(400, `core.derivedFrom references an unknown entry: ${ref}`) }
+          }
+          extraUpdates['derived_from'] = derived.join(' ')
+        }
       }
       if (requestedLayer !== undefined) {
         extraUpdates['layer'] = requestedLayer
