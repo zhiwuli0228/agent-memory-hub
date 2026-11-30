@@ -144,20 +144,24 @@ function sessionFor(target: TencentTarget, id: string): string {
   return `memhub-${target}-${id.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60)}`
 }
 
+/**
+ * push 消息正文：自然语句（不是元数据块）。腾讯 L1 抽取器由 LLM 判定
+ * 「可记忆」——元数据式内容（【个人记忆】…摘要…来源…）被判定为
+ * 不可记忆（l1-empty/empty_scenes，extracted=0）；自然陈述句能抽取
+ * （云机实测 extracted=1）。
+ */
 function renderPushBody(entry: Pick<OutboxEntry, 'target' | 'scope' | 'title' | 'summary' | 'body' | 'id'>): string {
-  const kind = entry.target === 'private' ? '【个人记忆】' : '【团队记忆】'
-  return [
-    `${kind}${entry.scope} · ${entry.title}`,
-    `摘要：${entry.summary}`,
-    `正文：${entry.body.slice(0, 4000)}`,
-    `来源知识 id：${entry.id}`,
-    `(由 agent-memory-hub 按 ADR-0035 推送，腾讯侧自动抽取${entry.target === 'team' ? '为团队记忆' : '为个人记忆'})`,
-  ].join('\n')
+  const kind = entry.target === 'private' ? '个人' : '团队'
+  const parts = [`记一条${kind}记忆：${entry.title}。`]
+  if (entry.summary !== '') parts.push(`摘要：${entry.summary}。`)
+  const body = entry.body.trim().slice(0, 4000)
+  if (body !== '') parts.push(body)
+  return parts.join('\n')
 }
 
-/** 助手应答：很短、不引入新事实，只为让腾讯 L1 抽取器产出场景。 */
-function renderAck(entry: Pick<OutboxEntry, 'target' | 'title'>): string {
-  return `已记录这条${entry.target === 'private' ? '个人' : '团队'}记忆：${entry.title}。`
+/** 助手应答：很短、不引入新事实，只为让腾讯 L1 抽取器产出场景；来源 id 在这里。 */
+function renderAck(entry: Pick<OutboxEntry, 'id'>): string {
+  return `已记录（来源 ${entry.id}，agent-memory-hub 按 ADR-0035 推送）。`
 }
 
 function formatScopeShort(scope: unknown): string {

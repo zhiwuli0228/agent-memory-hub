@@ -8,7 +8,7 @@ MEMHUB="$PREFIX/node_modules/.bin/memhub"
 DIST="$PREFIX/node_modules/agent-memory-hub/dist"
 KEY=sk-mem-kGKNaI11iMEndSJxoS8hFrFOqYzFKU6v
 CORE=http://127.0.0.1:8420
-TEAM=team-ops
+TEAM=team-ops-$(date +%s)   # 每次运行唯一，避免上一轮残留数据污染公共仓断言
 pass=0; fail=0
 check() { # name pass/fail
   if [ "$2" = "PASS" ]; then echo "  PASS  $1"; pass=$((pass+1)); else echo "  FAIL  $1"; fail=$((fail+1)); fi
@@ -55,8 +55,8 @@ CT=$(cq "$TEAM" "")
 grep_ok "memhub-team-$SHARED_ID" "$CT"; check "B2 公共仓会话已写入（team_id=$TEAM）" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
 
 echo "== 4. 阶段 C：拉取私仓 → pending 候选（人工批准才入库） =="
-echo "  （等待异步抽取 ~6s，push 的成对消息需抽成 L1 才能拉到）"
-sleep 6
+echo "  （等待异步抽取 ~8s，push 的成对消息需抽成 L1 才能拉到）"
+sleep 8
 RC=$("$MEMHUB" tencent pull --root "$HUB" --json 2>/dev/null)
 grep_ok '"ok": true' "$RC"; check "C1 pull ok" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
 NPRO=$(ls "$HUB"/pending/ 2>/dev/null | grep -c '^PRO-')
@@ -65,6 +65,7 @@ P=$(ls "$HUB"/pending/ 2>/dev/null | grep '^PRO-' | head -1)
 if [ -n "$P" ]; then
   grep -q 'note:tencent:' "$HUB/pending/$P"; check "C3 候选带腾讯来源引用" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
   grep -q 'level: private' "$HUB/pending/$P"; check "C4 候选为个人作用域" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
+  grep -q '统一账号验收-私仓条目' "$HUB/pending/$P"; check "C5 候选内容来自本轮推送（成对抽取生效）" "$([ $? -eq 0 ] && echo PASS || echo FAIL)"
 fi
 
 echo "== 5. 幂等重推 =="

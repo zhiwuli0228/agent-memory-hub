@@ -34,7 +34,7 @@ TencentDB 是**受控数据面**（非权威），路由规则按**数据层级 
 1. **门禁（代码强制，不是文档）**：
    - 私仓 push 只接受 `scope.level === 'private'` 的条目；
    - 公共仓 push 只接受共享层条目，且**仅当** `tencent.admin === true`；非管理员 hub 遇到共享条目一律跳过并记录（`skippedTeam`），绝不推入腾讯。
-2. **同步机制**：沿用上一代 bridge——push 走 `/v3/conversation/add`（L0 消息，腾讯侧异步抽取）+ outbox（离线队列，幂等重放）；更新已存在场景可走 `/v3/scenario/write`（确定性）。pull 把腾讯 L1/L2 增量转为本地 **pending 候选**（人批准后才入库，不变量 2）。
+2. **同步机制**：沿用上一代 bridge——push 走 `/v3/conversation/add`（L0 消息，腾讯侧异步抽取）+ outbox（离线队列，幂等重放）；更新已存在场景可走 `/v3/scenario/write`（确定性）。pull 把腾讯 L1/L2 增量转为本地 **pending 候选**（人批准后才入库，不变量 2）。写通道两个实测约束：① 必须**成对**（user + assistant）消息，单条 user 消息抽取 0 条；② 消息要**自然陈述**（`记一条个人/团队记忆：<标题>。摘要：<摘要>。<正文>`），元数据块式内容被 LLM 判为不可记忆（`l1-empty/empty_scenes`）。
 3. **配置**：`records/tencent.json`（enabled / url / serviceId / userId / teamId / admin / pushPersonal / pushTeam），user_key 加密存 `records/tencent-secrets.json`（复用 federation 的 AES-GCM key）。
 4. **默认零网络**（不变量 4）：`tencent.enabled=false` 时无任何请求、不初始化 client、不注册定时器。
 

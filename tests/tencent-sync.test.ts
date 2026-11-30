@@ -73,6 +73,11 @@ describe('tencent sync (ADR-0035 routing gates)', () => {
     const personalCall = calls.find((c) => String(c.body['session_id'] ?? '').includes(personal))
     expect(personalCall?.body['user_id']).toBe('alice')
     expect(personalCall?.body['team_id']).toBe('')
+    // 成对写入：user + assistant（腾讯 L1 抽取只对成对对话产出场景）。
+    const messages = personalCall?.body['messages'] as Array<{ role: string; content: string }>
+    expect(messages).toHaveLength(2)
+    expect(messages[0]?.role).toBe('user')
+    expect(messages[1]?.role).toBe('assistant')
   })
 
   it('admin with pushTeam sends shared entries to the team isolation', async () => {
