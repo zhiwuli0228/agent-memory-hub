@@ -23,6 +23,8 @@ import { autoCommit } from './transport/autocommit.js'
 import { startServer, serverUrl } from './transport/http.js'
 import { createState, handleRpc, serveStdio, TOOLS, type TransportState } from './transport/mcp.js'
 import { gradeFor } from './transport/server.js'
+import { hasTencentKey, readTencentConfig, saveTencentConfig, setTencentKey } from './core/tencent-config.js'
+import { tencentPull, tencentPush, tencentStatus } from './core/tencent-sync.js'
 import { buildExtractionMaterial, countLedgerEventsSince, readExtractState, writeExtractState } from './core/extract.js'
 import {
   DISTILL_PROMPT_VERSION,
@@ -1116,6 +1118,47 @@ export function main(argv: string[]): number {
         const result = personalCommand(root, sub, args.remote)
         out(result, args.json)
         return result.ok ? 0 : 1
+      }
+      case 'tencent': {
+        // ADR-0035: TencentDB 数据面 — 个人→私仓（本人），共享层→公共仓（仅 admin）。
+        const root = requireHub(args)
+        const sub = args._[1] ?? 'status'
+        const opt = (name: string): string | undefined => {
+          const idx = argv.indexOf(name)
+          return idx >= 0 ? argv[idx + 1] : undefined
+        }
+        const flag = (name: string): boolean | undefined => {
+          if (argv.includes(`--${name}`)) return true
+          return argv.includes(`--no-${name}`) ? false : undefined
+        }
+        if (sub === 'config') {
+          const key = opt('--key')
+          if (key !== undefined) setTencentKey(root, key)
+          const config = saveTencentConfig(root, {
+            ...(opt('--url') !== undefined ? { url: opt('--url') as string } : {}),
+            ...(opt('--user') !== undefined ? { userId: opt('--user') as string } : {}),
+            ...(opt('--team') !== undefined ? { teamId: opt('--team') as string } : {}),
+            ...(opt('--service') !== undefined ? { serviceId: opt('--service') as string } : {}),
+            ...(flag('enabled') !== undefined ? { enabled: flag('enabled') as boolean } : {}),
+            ...(flag('admin') !== undefined ? { admin: flag('admin') as boolean } : {}),
+            ...(flag('push-personal') !== undefined ? { pushPersonal: flag('push-personal') as boolean } : {}),
+            ...(flag('push-team') !== undefined ? { pushTeam: flag('push-team') as boolean } : {}),
+          })
+          out({ ok: true, config: { ...config, apiKey: undefined }, hasKey: hasTencentKey(root) }, args.json)
+          return 0
+        }
+        if (sub !== 'status' && sub !== 'push' && sub !== 'pull') {
+          throw new HubError(
+            ErrorCode.E_VALIDATION,
+            'usage: memhub tencent <status|push|pull|config> [--url url] [--user id] [--team id] [--key user_key] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--enabled|--no-enabled]',
+          )
+        }
+        pendingHubSync = (async () => {
+          const result = sub === 'push' ? await tencentPush(root) : sub === 'pull' ? await tencentPull(root) : await tencentStatus(root)
+          out(result, args.json)
+          return (result as { ok: boolean }).ok === false ? 1 : 0
+        })()
+        return KEEP_ALIVE
       }
       case 'publish': {
         // ADR-0015: the outbound API is the team's own to define — either a

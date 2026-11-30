@@ -22,6 +22,17 @@ GitHub memory-hub-data
   → 不是中心仓，中心权威仍是腾讯云 central.git。
 ```
 
+**ADR-0035 腾讯数据面**（`memhub tencent status|push|pull|config` / 面板 设置 → 腾讯 TencentDB 数据面）：
+
+| 数据 | 去向 | 谁推 | 隔离 |
+| --- | --- | --- | --- |
+| 个人（knowledge-private/） | TencentDB **私仓** | 任何用户（本人） | `user_id=<本人>`，team_id 空 |
+| 团队/部门共享层 | TencentDB **公共仓** | **仅管理员 hub** | `team_id=<团队>` |
+
+- 新知识写通道 = `/v3/conversation/add`（腾讯侧异步抽取为 L1/L2）；失败进 `records/tencent-outbox.jsonl` 幂等重放；
+- `pull` 把本人私仓 L1/L2 增量转为本地 pending 候选（人工批准才入库）；
+- user_key 加密存 `records/tencent-secrets.json`，不落明文；默认零网络（未启用不发请求）。
+
 不要把 8125 里的运行时记忆和 Git 的 100 条 Markdown 当成同一份。
 
 ## 2. 新机器接入（同一用户 lizhiwu）

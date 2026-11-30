@@ -1,0 +1,125 @@
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { initHub } from '../src/core/hub.js'
+import { appendLedger, ledgerPath, readSequences, writeSequences } from '../src/core/ledger.js'
+import { commitKnowledge, listProposals } from '../src/core/store.js'
+import { getTencentKey, readTencentConfig, saveTencentConfig, setTencentKey } from '../src/core/tencent-config.js'
+import { tencentPull, tencentPush } from '../src/core/tencent-sync.js'
+
+const helpers = {
+  readSequences,
+  writeSequences,
+  appendLedger: (root: string, record: never) => appendLedger(ledgerPath(root), record),
+}
+
+function seed(root: string, scope: { level: 'private' } | { level: 'global' }, title: string): string {
+  return commitKnowledge(root, {
+    type: 'knowledge',
+    title,
+    summary: `${title} 摘要`,
+    scope,
+    tags: ['probe'],
+    body: `# ${title}\n\n正文内容 ${title}`,
+  } as never, helpers).id
+}
+
+const calls: Array<{ url: string; body: Record<string, unknown> }> = []
+
+function installFetch(options: { failTeam?: boolean } = {}): void {
+  calls.length = 0
+  vi.stubGlobal('fetch', async (url: string, init: { body?: string }) => {
+    const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
+    calls.push({ url, body })
+    if (url.includes('/v3/scenario/ls')) {
+      return new Response(JSON.stringify({ code: 0, message: 'ok', request_id: 'r', data: { entries: [], total: 0 } }), { status: 200 })
+    }
+    if (url.includes('/v3/atomic/query')) {
+      return new Response(JSON.stringify({ code: 0, message: 'ok', request_id: 'r', data: { items: [{ id: 'at-1', type: 'episodic', content: '私仓记忆内容' }], total: 1 } }), { status: 200 })
+    }
+    if (options.failTeam === true && body['team_id'] !== '') {
+      return new Response(JSON.stringify({ code: 500, message: 'team channel down', request_id: 'r', data: null }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok', request_id: 'r', data: { accepted_ids: ['msg-1'] } }), { status: 200 })
+  })
+}
+
+describe('tencent sync (ADR-0035 routing gates)', () => {
+  let root: string
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'amh-tencent-'))
+    initHub(root)
+    saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', pushPersonal: true, pushTeam: false, admin: false })
+    setTencentKey(root, 'sk-test-key')
+    installFetch()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('non-admin pushes private entries only; team entries are skipped, never sent', async () => {
+    const personal = seed(root, { level: 'private' }, '个人记忆')
+    const shared = seed(root, { level: 'global' }, '团队记忆')
+    const result = await tencentPush(root)
+    expect(result.ok).toBe(true)
+    expect(result.skippedTeam).toBe(1)
+    const paths = calls.map((c) => c.url)
+    expect(paths.some((u) => u.includes('/v3/conversation/add'))).toBe(true)
+    const pushedIds = calls.map((c) => String(c.body['session_id'] ?? ''))
+    expect(pushedIds.some((s) => s.includes(personal))).toBe(true)
+    expect(pushedIds.some((s) => s.includes(shared))).toBe(false)
+    // 私仓隔离：user_id=alice、team_id 空。
+    const personalCall = calls.find((c) => String(c.body['session_id'] ?? '').includes(personal))
+    expect(personalCall?.body['user_id']).toBe('alice')
+    expect(personalCall?.body['team_id']).toBe('')
+  })
+
+  it('admin with pushTeam sends shared entries to the team isolation', async () => {
+    saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', teamId: 'team-x', pushPersonal: true, pushTeam: true, admin: true })
+    const shared = seed(root, { level: 'global' }, '团队记忆')
+    const result = await tencentPush(root)
+    expect(result.ok).toBe(true)
+    expect(result.skippedTeam).toBe(0)
+    const teamCall = calls.find((c) => String(c.body['session_id'] ?? '').includes(shared))
+    expect(teamCall?.body['team_id']).toBe('team-x')
+    expect(teamCall?.body['user_id']).toBeUndefined()
+  })
+
+  it('a failed push lands in the outbox and replays on the next run', async () => {
+    installFetch({ failTeam: true })
+    saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', teamId: 'team-x', pushPersonal: true, pushTeam: true, admin: true })
+    seed(root, { level: 'global' }, '团队记忆')
+    const first = await tencentPush(root)
+    expect(first.outboxed).toBe(1)
+    const outbox = readFileSync(join(root, 'records', 'tencent-outbox.jsonl'), 'utf8').trim().split('\n').filter(Boolean)
+    expect(outbox).toHaveLength(1)
+    // 重放成功 → outbox 清空。
+    installFetch()
+    const second = await tencentPush(root)
+    expect(second.outboxed).toBe(0)
+    const after = existsSync(join(root, 'records', 'tencent-outbox.jsonl')) ? readFileSync(join(root, 'records', 'tencent-outbox.jsonl'), 'utf8').trim() : ''
+    expect(after).toBe('')
+    const state = JSON.parse(readFileSync(join(root, 'records', 'tencent-state.json'), 'utf8')) as { outboxPending: number }
+    expect(state.outboxPending).toBe(0)
+  })
+
+  it('pull turns private-store atomics into pending candidates (never auto-approved)', async () => {
+    const result = await tencentPull(root)
+    expect(result.ok).toBe(true)
+    expect(result.proposed).toBe(1)
+    const proposals = listProposals(root)
+    expect(proposals).toHaveLength(1)
+    expect(proposals[0]?.frontmatter.scope.level).toBe('private')
+    expect(proposals[0]?.frontmatter.extra['source_refs'] ?? proposals[0]?.frontmatter.extra['sourceRefs']).toBeTruthy()
+  })
+
+  it('stores the user_key encrypted (no plaintext in records) and round-trips', () => {
+    expect(getTencentKey(root)).toBe('sk-test-key')
+    const raw = readFileSync(join(root, 'records', 'tencent-secrets.json'), 'utf8')
+    expect(raw).not.toContain('sk-test-key')
+    expect(readTencentConfig(root).enabled).toBe(true)
+    expect(readTencentConfig(root).pushPersonal).toBe(true)
+    expect(readTencentConfig(root).admin).toBe(false)
+  })
+})

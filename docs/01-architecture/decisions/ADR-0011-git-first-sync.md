@@ -1,6 +1,6 @@
 # ADR-0011: Git-First Memory Sync — the hub IS a repository
 
-- Status: accepted
+- Status: accepted (amended by ADR-0035 for the TencentDB data-plane routing)
 - Date: 2026-11-15
 - Deciders: user (raised the remote-repository question), AI (authored)
 
@@ -68,3 +68,8 @@ infrastructure.**
   we inherit the ecosystem's review tooling instead of rebuilding it.
 - Constraint: remote review adds latency to propagation (PR merge needed).
   Single-user multi-machine setups may push straight to main and skip PRs.
+- **Amended by ADR-0035**: TencentDB (the evaluated reference point) is now a
+  *controlled data plane* — personal data syncs directly to the user's Tencent
+  私仓; team/department data is pushed to the Tencent 公共仓 **by the admin
+  hub only** (unified maintenance). Git stays the authoritative, portable
+  layer; TencentDB never accepts non-admin team writes.

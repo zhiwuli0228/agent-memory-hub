@@ -1710,6 +1710,9 @@ function SettingsPane({ active }) {
   const [editingRemote, setEditingRemote] = useState(null);
   const [groupName, setGroupName] = useState('');
   const [savingRemote, setSavingRemote] = useState(false);
+  const [tencent, setTencent] = useState(null);
+  const [tcForm, setTcForm] = useState({ url: '', userId: '', teamId: '', apiKey: '', admin: false, pushPersonal: true, pushTeam: false });
+  const [busyTencent, setBusyTencent] = useState(false);
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1721,7 +1724,7 @@ function SettingsPane({ active }) {
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
-    const [r, f, rm] = await Promise.all([j('/api/host/root'), j('/api/federation/status'), j('/api/federation/remotes')]);
+    const [r, f, rm, tc] = await Promise.all([j('/api/host/root'), j('/api/federation/status'), j('/api/federation/remotes'), j('/api/tencent/status')]);
     if (!r.ok) { setState({ loading: false, err: { title: '根目录读取失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, info: null }); return; }
     setState({ loading: false, err: null, info: r.data });
     if (rm.ok) setRemoteData(rm.data);
@@ -1730,6 +1733,18 @@ function SettingsPane({ active }) {
       setCentralDraft(f.data?.central?.url ?? '');
       setPersonalDraft(f.data?.personal?.url ?? '');
       setCentralWebDraft(f.data?.centralWeb ?? '');
+    }
+    if (tc.ok && tc.data) {
+      setTencent(tc.data);
+      setTcForm((prev) => ({
+        url: prev.url || tc.data.url || '',
+        userId: prev.userId || tc.data.userId || '',
+        teamId: prev.teamId || tc.data.teamId || '',
+        apiKey: prev.apiKey || '',
+        admin: tc.data.admin === true,
+        pushPersonal: tc.data.pushPersonal === true,
+        pushTeam: tc.data.pushTeam === true,
+      }));
     }
     setNewRoot((prev) => prev || (r.data?.root ?? ''));
   }, []);
@@ -1818,6 +1833,28 @@ function SettingsPane({ active }) {
     if (!r.ok) { toast('自动同步保存失败', 'err'); return; }
     setRemoteData((d) => ({ ...d, autoSync: r.data.autoSync }));
     toast(enabled ? '自动同步已开启' : '自动同步已关闭', 'ok');
+  };
+  const saveTencentCfg = async (patch) => {
+    setBusyTencent(true);
+    const r = await j('/api/tencent/config', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...tcForm, ...patch }) });
+    setBusyTencent(false);
+    if (!r.ok) { toast('TencentDB 配置保存失败', 'err'); return; }
+    if (r.data?.config) setTencent((t) => ({ ...(t || {}), ...r.data.config, configured: r.data.hasKey === true }));
+    toast('TencentDB 配置已保存', 'ok');
+  };
+  const pushTencent = async () => {
+    setBusyTencent(true);
+    const r = await j('/api/tencent/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    setBusyTencent(false);
+    if (r.ok) toast(`推送完成：${r.data.pushed} 条（outbox ${r.data.outboxed}，跳过团队 ${r.data.skippedTeam}）`, 'ok');
+    else toast('推送失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err');
+  };
+  const pullTencent = async () => {
+    setBusyTencent(true);
+    const r = await j('/api/tencent/pull', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    setBusyTencent(false);
+    if (r.ok) { toast(`拉取完成：${r.data.proposed} 条候选（跳过 ${r.data.skipped}）`, 'ok'); load(); }
+    else toast('拉取失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err');
   };
   const addRemoteGroup = async () => {
     if (!groupName.trim()) { toast('请输入组名', 'err'); return; }
@@ -1991,6 +2028,36 @@ function SettingsPane({ active }) {
           <button style=${{ marginLeft: 6 }} onClick=${async () => { const r = await j('/api/federation/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); if (r.ok) { toast(r.data.ok ? '同步完成' : '同步有失败，见详情', r.data.ok ? 'ok' : 'err'); load(); } else toast('同步失败', 'err'); }}>立即同步</button>
           <div className="hint" style=${{ marginTop: 4 }}>备份推送把 master 推到 role=backup 的远端（如 GitHub memory-hub-data），由管理员统一推送、成员选择性接入；审核入库/更新后也会自动触发。</div>
         </div>
+      </div>
+
+      <div className="card">
+        <h3>腾讯 TencentDB 数据面（ADR-0035）</h3>
+        <div className="summary">个人知识（knowledge-private）→ <b>私仓</b>（本人 user 隔离）；团队/部门共享层 → <b>公共仓</b>（仅管理员 hub 推送）。审核入库/更新后自动触发，失败进 outbox。</div>
+        <div className="row" style=${{ margin: '8px 0', flexWrap: 'wrap', gap: 8 }}>
+          <span className="pill" style=${{ background: tencent?.enabled ? 'var(--ok)' : 'var(--border)' }}>${tencent?.enabled ? '已启用' : '未启用'}</span>
+          ${tencent?.admin ? html`<span className="pill">管理员 hub（可推公共仓）</span>` : html`<span className="pill">成员 hub（只推私仓）</span>`}
+          <span className="pill">user=${tencent?.userId || '未配置'}</span>
+          ${tencent?.teamId ? html`<span className="pill">team=${tencent.teamId}</span>` : null}
+          ${tencent?.ping ? (tencent.ping.ok ? html`<span className="pill" style=${{ color: 'var(--ok)' }}>连通 ✓（${tencent.ping.total} 条）</span>` : html`<span className="pill" style=${{ color: 'var(--danger)' }}>不通：${tencent.ping.error}</span>`) : null}
+        </div>
+        <div className="row" style=${{ margin: '4px 0' }}>
+          <input type="text" placeholder="数据面 URL（默认 http://43.138.213.197:8420）" value=${tcForm.url} onChange=${(e) => setTcForm({ ...tcForm, url: e.target.value })} style=${{ flex: 2 }} />
+          <input type="text" placeholder="本人 user_id" value=${tcForm.userId} onChange=${(e) => setTcForm({ ...tcForm, userId: e.target.value })} style=${{ flex: 1 }} />
+          <input type="text" placeholder="团队 team_id（公共仓，admin 用）" value=${tcForm.teamId} onChange=${(e) => setTcForm({ ...tcForm, teamId: e.target.value })} style=${{ flex: 1 }} />
+        </div>
+        <div className="row" style=${{ margin: '4px 0' }}>
+          <input type="password" placeholder="user_key（加密保存，留空不改）" value=${tcForm.apiKey} onChange=${(e) => setTcForm({ ...tcForm, apiKey: e.target.value })} style=${{ flex: 3 }} />
+          <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.pushPersonal} onChange=${(e) => setTcForm({ ...tcForm, pushPersonal: e.target.checked })} /> 推私仓</label>
+          <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.pushTeam} onChange=${(e) => setTcForm({ ...tcForm, pushTeam: e.target.checked })} /> 推公共仓</label>
+          <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.admin} onChange=${(e) => setTcForm({ ...tcForm, admin: e.target.checked })} /> 管理员</label>
+        </div>
+        <div className="row" style=${{ marginTop: 8 }}>
+          <button className="primary" onClick=${() => saveTencentCfg({ enabled: true })} disabled=${busyTencent}>保存并启用</button>
+          <button onClick=${() => saveTencentCfg({ enabled: false })} disabled=${busyTencent}>停用</button>
+          <button onClick=${pushTencent} disabled=${busyTencent}>立即推送</button>
+          <button onClick=${pullTencent} disabled=${busyTencent}>拉取私仓候选</button>
+        </div>
+        <div className="hint" style=${{ marginTop: 4 }}>非管理员 hub 的共享层条目一律跳过（skippedTeam），绝不进腾讯；私仓候选拉取后进待审批，人工批准才入库。user_key 加密存 records/tencent-secrets.json，不落明文。</div>
       </div>
 
       <div className="card">

@@ -1,0 +1,425 @@
+/**
+ * TencentDB 受控数据面同步（ADR-0035）。
+ *
+ * 路由（代码强制，不是文档）：
+ * - 个人（scope.level=private，knowledge-private/）→ 私仓（user 隔离，user_id=<本人>）；
+ * - 团队/部门共享层 → 公共仓（team 隔离，team_id=<团队>），**仅管理员 hub**（admin=true）；
+ *   非管理员 hub 遇共享条目一律跳过并计入 skippedTeam，绝不推入腾讯。
+ *
+ * 机制：
+ * - push：L0 conversation 消息（腾讯侧异步抽取为 L1/L2）；outbox 离线队列幂等重放；
+ * - pull：拉取本人私仓 L1/L2 增量 → 生成本地 pending 候选（人批准后才入库）；
+ * - 游标：records/tencent-state.json；outbox：records/tencent-outbox.jsonl。
+ *
+ * 单向权威：本地文件是事实源；腾讯是受控数据面。pull 产物永远是 candidate，
+ * push 只追加消息、绝不删改腾讯数据。
+ */
+
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { atomicWrite } from './atomic.js'
+import { appendLedger, ledgerPath, readSequences, writeSequences } from './ledger.js'
+import { createProposal, listEntries } from './store.js'
+import { getTencentKey, readTencentConfig, type TencentSyncConfig } from './tencent-config.js'
+import { TencentClient, TencentError, type TencentAtomicItem, type TencentScenarioEntry } from './tencent-client.js'
+import type { KnowledgeType } from './types.js'
+
+export type TencentTarget = 'private' | 'team'
+
+export interface TencentSyncState {
+  lastPullAt: string | null
+  lastPushAt: string | null
+  outboxPending: number
+  lastError: string | null
+  /** 已成功 push 的知识 id（去重）。 */
+  pushedIds: string[]
+  /** 已处理过的腾讯条目 id（atomic id / scenario path）。 */
+  pulledIds: string[]
+}
+
+export interface TencentPushResult {
+  ok: boolean
+  pushed: number
+  outboxed: number
+  skippedTeam: number
+  state: TencentSyncState
+  error?: string
+}
+
+export interface TencentPullResult {
+  ok: boolean
+  pulled: number
+  proposed: number
+  skipped: number
+  state: TencentSyncState
+  error?: string
+}
+
+export interface TencentSyncStatus {
+  enabled: boolean
+  configured: boolean
+  admin: boolean
+  pushPersonal: boolean
+  pushTeam: boolean
+  url: string
+  userId: string
+  teamId: string
+  state: TencentSyncState
+  ping: { ok: boolean; total?: number; error?: string } | null
+}
+
+const EMPTY_STATE: TencentSyncState = { lastPullAt: null, lastPushAt: null, outboxPending: 0, lastError: null, pushedIds: [], pulledIds: [] }
+
+function statePath(root: string): string {
+  return join(root, 'records', 'tencent-state.json')
+}
+
+function outboxPath(root: string): string {
+  return join(root, 'records', 'tencent-outbox.jsonl')
+}
+
+function readState(root: string): TencentSyncState {
+  const path = statePath(root)
+  if (!existsSync(path)) return { ...EMPTY_STATE }
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<TencentSyncState>
+    return {
+      lastPullAt: typeof parsed.lastPullAt === 'string' ? parsed.lastPullAt : null,
+      lastPushAt: typeof parsed.lastPushAt === 'string' ? parsed.lastPushAt : null,
+      outboxPending: Number.isFinite(parsed.outboxPending) ? Number(parsed.outboxPending) : 0,
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+      pushedIds: Array.isArray(parsed.pushedIds) ? parsed.pushedIds.filter((id): id is string => typeof id === 'string') : [],
+      pulledIds: Array.isArray(parsed.pulledIds) ? parsed.pulledIds.filter((id): id is string => typeof id === 'string') : [],
+    }
+  } catch {
+    return { ...EMPTY_STATE }
+  }
+}
+
+function writeState(root: string, state: TencentSyncState): void {
+  atomicWrite(statePath(root), JSON.stringify(state, null, 2) + '\n')
+}
+
+interface OutboxEntry {
+  op: 'push'
+  id: string
+  clientOpId: string
+  target: TencentTarget
+  scope: string
+  title: string
+  summary: string
+  body: string
+  at: string
+}
+
+function readOutbox(root: string): OutboxEntry[] {
+  const path = outboxPath(root)
+  if (!existsSync(path)) return []
+  const raw = readFileSync(path, 'utf8')
+  const entries: OutboxEntry[] = []
+  for (const line of raw.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      entries.push(JSON.parse(line) as OutboxEntry)
+    } catch {
+      // 损坏行跳过（可删可重建文件）。
+    }
+  }
+  return entries
+}
+
+function appendOutbox(root: string, entry: OutboxEntry): void {
+  appendFileSync(outboxPath(root), `${JSON.stringify(entry)}\n`, 'utf8')
+}
+
+function rewriteOutbox(root: string, entries: OutboxEntry[]): void {
+  atomicWrite(outboxPath(root), entries.map((e) => JSON.stringify(e)).join('\n') + (entries.length > 0 ? '\n' : ''))
+}
+
+function clientOpId(target: TencentTarget, id: string): string {
+  return `${target}:${id}`
+}
+
+function sessionFor(target: TencentTarget, id: string): string {
+  return `memhub-${target}-${id.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60)}`
+}
+
+function renderPushBody(entry: Pick<OutboxEntry, 'target' | 'scope' | 'title' | 'summary' | 'body' | 'id'>): string {
+  const kind = entry.target === 'private' ? '【个人记忆】' : '【团队记忆】'
+  return [
+    `${kind}${entry.scope} · ${entry.title}`,
+    `摘要：${entry.summary}`,
+    `正文：${entry.body.slice(0, 4000)}`,
+    `来源知识 id：${entry.id}`,
+    `(由 agent-memory-hub 按 ADR-0035 推送，腾讯侧自动抽取${entry.target === 'team' ? '为团队记忆' : '为个人记忆'})`,
+  ].join('\n')
+}
+
+function formatScopeShort(scope: unknown): string {
+  if (scope === null || typeof scope !== 'object') return 'unknown'
+  const value = scope as { level?: string; workspaceId?: string; id?: string }
+  if (value.level === 'global') return 'global'
+  if (value.level === 'domain') return `domain:${value.id ?? '?'}`
+  if (value.level === 'project') return `project:${value.workspaceId ?? '?'}`
+  if (value.level === 'private') return 'private'
+  return 'unknown'
+}
+
+/** 两个隔离 profile 的 client：私仓（user_id=<本人>）/ 公共仓（team_id=<团队>）。 */
+function clientsFor(root: string): { privateClient: TencentClient | null; teamClient: TencentClient | null; config: TencentSyncConfig; key: string } | null {
+  const config = readTencentConfig(root)
+  const key = getTencentKey(root)
+  if (!config.enabled) return null
+  if (key === '') return null
+  const base = { url: config.url, serviceId: config.serviceId, apiKey: key, agentId: config.agentId, taskId: '', timeoutMs: config.timeoutMs }
+  return {
+    privateClient: config.pushPersonal ? new TencentClient({ config: { ...base, teamId: '', userId: config.userId } }) : null,
+    teamClient: config.admin && config.pushTeam ? new TencentClient({ config: { ...base, teamId: config.teamId, userId: '' } }) : null,
+    config,
+    key,
+  }
+}
+
+/** 只读状态 + 连通性（异步 ping；未启用/未配 key 时 ping=null）。 */
+export async function tencentStatus(root: string): Promise<TencentSyncStatus> {
+  const config = readTencentConfig(root)
+  const state = readState(root)
+  const ready = clientsFor(root)
+  let ping: TencentSyncStatus['ping'] = null
+  if (ready !== null) {
+    const client = ready.privateClient ?? ready.teamClient
+    if (client !== null) {
+      try {
+        const result = await client.ping()
+        ping = { ok: true, total: result.total }
+      } catch (error) {
+        ping = { ok: false, error: (error as Error).message }
+      }
+    }
+  }
+  return {
+    enabled: config.enabled,
+    configured: ready !== null,
+    admin: config.admin,
+    pushPersonal: config.pushPersonal,
+    pushTeam: config.pushTeam,
+    url: config.url,
+    userId: config.userId,
+    teamId: config.teamId,
+    state,
+    ping,
+  }
+}
+
+/** 把本地知识 push 到腾讯（个人→私仓；共享层→公共仓，仅 admin）。幂等、outbox 兜底。 */
+export async function tencentPush(root: string): Promise<TencentPushResult> {
+  const ready = clientsFor(root)
+  if (ready === null) {
+    const config = readTencentConfig(root)
+    const error = !config.enabled ? 'tencent sync disabled' : 'tencent user_key not configured'
+    return { ok: false, pushed: 0, outboxed: 0, skippedTeam: 0, state: readState(root), error }
+  }
+  const { privateClient, teamClient, config } = ready
+  const state = readState(root)
+  const pushedSet = new Set(state.pushedIds)
+  let pushed = 0
+  let outboxed = 0
+  let skippedTeam = 0
+  const errors: string[] = []
+
+  try {
+    // 1) 重放 outbox（幂等，按各自目标隔离）。
+    const remaining: OutboxEntry[] = []
+    for (const entry of readOutbox(root)) {
+      const client = entry.target === 'private' ? privateClient : teamClient
+      if (client === null) {
+        // 目标通道被关闭（如取消 pushPersonal）→ 保留在 outbox 不丢。
+        remaining.push(entry)
+        continue
+      }
+      try {
+        await client.addConversation(sessionFor(entry.target, entry.id), 'user', renderPushBody(entry))
+        pushed += 1
+        pushedSet.add(entry.id)
+      } catch (error) {
+        remaining.push(entry)
+        outboxed += 1
+        errors.push(`outbox ${entry.id}: ${(error as Error).message}`)
+      }
+    }
+    rewriteOutbox(root, remaining)
+
+    // 2) 新条目：门禁路由（ADR-0035）。
+    for (const entry of listEntries(root)) {
+      const isPrivate = entry.frontmatter.scope.level === 'private'
+      const target: TencentTarget = isPrivate ? 'private' : 'team'
+      if (target === 'private' && !config.pushPersonal) continue
+      if (target === 'team' && !(config.admin && config.pushTeam)) {
+        // 非管理员（或未开团队推送）：共享层绝不进腾讯。
+        skippedTeam += 1
+        continue
+      }
+      if (pushedSet.has(entry.frontmatter.id)) continue
+      const client = target === 'private' ? privateClient : teamClient
+      if (client === null) {
+        skippedTeam += 1
+        continue
+      }
+      const op: OutboxEntry = {
+        op: 'push',
+        id: entry.frontmatter.id,
+        clientOpId: clientOpId(target, entry.frontmatter.id),
+        target,
+        scope: formatScopeShort(entry.frontmatter.scope),
+        title: entry.frontmatter.title,
+        summary: entry.frontmatter.summary,
+        body: entry.body,
+        at: new Date().toISOString(),
+      }
+      try {
+        await client.addConversation(sessionFor(target, entry.frontmatter.id), 'user', renderPushBody(op))
+        pushed += 1
+        pushedSet.add(entry.frontmatter.id)
+      } catch (error) {
+        appendOutbox(root, op)
+        outboxed += 1
+        errors.push(`${target} ${entry.frontmatter.id}: ${(error as Error).message}`)
+      }
+    }
+
+    // 3) 落状态。
+    state.lastPushAt = new Date().toISOString()
+    state.outboxPending = readOutbox(root).length
+    state.pushedIds = [...pushedSet].slice(-2000)
+    state.lastError = errors.length > 0 ? `push ${errors.length} item(s) failed: ${errors[0]}` : null
+    writeState(root, state)
+  } catch (error) {
+    state.lastError = `push failed: ${(error as Error).message}`
+    writeState(root, state)
+    if (error instanceof TencentError) return { ok: false, pushed, outboxed, skippedTeam, state, error: error.message }
+    throw error
+  }
+  return { ok: true, pushed, outboxed, skippedTeam, state }
+}
+
+/** 拉取本人私仓 L1/L2 增量 → 生成本地 pending 候选（人批准后才入库）。 */
+export async function tencentPull(root: string, pullLimit = 50): Promise<TencentPullResult> {
+  const ready = clientsFor(root)
+  if (ready === null || ready.privateClient === null) {
+    const config = readTencentConfig(root)
+    const error = !config.enabled ? 'tencent sync disabled' : !config.pushPersonal ? 'personal push channel disabled' : 'tencent user_key not configured'
+    return { ok: false, pulled: 0, proposed: 0, skipped: 0, state: readState(root), error }
+  }
+  const client = ready.privateClient
+  const state = readState(root)
+  const processed = new Set(state.pulledIds)
+  let pulled = 0
+  let proposed = 0
+  let skipped = 0
+  const errors: string[] = []
+
+  const proposeCandidate = (input: {
+    type: KnowledgeType
+    scope: { level: 'private' }
+    title: string
+    summary: string
+    body: string
+    sourceRefs: string[]
+    tags: string[]
+  }): string => {
+    const created = createProposal(
+      root,
+      { ...input, sourceRefs: input.sourceRefs },
+      {
+        readSequences,
+        writeSequences,
+        appendLedger: (r, record) => appendLedger(ledgerPath(r), record),
+      },
+    )
+    return created.id
+  }
+
+  try {
+    const atomics: TencentAtomicItem[] = []
+    const scenarios: TencentScenarioEntry[] = []
+    try {
+      atomics.push(...(await client.listAtomics(pullLimit)))
+    } catch (error) {
+      errors.push(`listAtomics: ${(error as Error).message}`)
+    }
+    try {
+      scenarios.push(...(await client.listScenarios()))
+    } catch (error) {
+      errors.push(`listScenarios: ${(error as Error).message}`)
+    }
+    pulled = atomics.length + scenarios.length
+
+    for (const atomic of atomics) {
+      if (processed.has(atomic.id)) {
+        skipped += 1
+        continue
+      }
+      const content = atomic.content.trim()
+      const title = content.slice(0, 60).replace(/\s+/g, ' ').replace(/[。；;,.!?]+$/, '')
+      const summary = content.length > 220 ? `${content.slice(0, 217)}…` : content
+      try {
+        proposeCandidate({
+          type: (atomic.type === 'persona' ? 'persona' : atomic.type === 'instruction' ? 'instruction' : 'knowledge') as KnowledgeType,
+          scope: { level: 'private' },
+          title: title === '' ? `腾讯私仓记忆 ${atomic.id}` : title,
+          summary,
+          body: `# ${title}\n\n> 来源：腾讯 Agent Memory 私仓自动抽取（atomic ${atomic.id}）\n\n${content}`,
+          sourceRefs: [`note:tencent:${atomic.id}`],
+          tags: ['tencent', `t:${atomic.type}`],
+        })
+        proposed += 1
+        processed.add(atomic.id)
+      } catch (error) {
+        skipped += 1
+        errors.push(`atomic ${atomic.id}: ${(error as Error).message}`)
+      }
+    }
+
+    for (const scenario of scenarios) {
+      if (processed.has(`scenario:${scenario.path}`)) {
+        skipped += 1
+        continue
+      }
+      try {
+        const content = await client.readScenario(scenario.path).catch(() => '')
+        proposeCandidate({
+          type: 'process',
+          scope: { level: 'private' },
+          title: `场景：${scenario.path}`,
+          summary: scenario.summary,
+          body: `# 场景：${scenario.path}\n\n> 来源：腾讯 Agent Memory 私仓 L2 场景（自动归纳）\n\n${content}`,
+          sourceRefs: [`note:tencent:scenario:${scenario.path}`],
+          tags: ['tencent', 'scenario'],
+        })
+        proposed += 1
+        processed.add(`scenario:${scenario.path}`)
+      } catch (error) {
+        skipped += 1
+        errors.push(`scenario ${scenario.path}: ${(error as Error).message}`)
+      }
+    }
+
+    state.lastPullAt = new Date().toISOString()
+    state.pulledIds = [...processed].slice(-2000)
+    state.lastError = errors.length > 0 ? `pull ${errors.length} item(s) failed: ${errors[0]}` : null
+    writeState(root, state)
+  } catch (error) {
+    state.lastError = `pull failed: ${(error as Error).message}`
+    writeState(root, state)
+    if (error instanceof TencentError) return { ok: false, pulled, proposed, skipped, state, error: error.message }
+    throw error
+  }
+  return { ok: true, pulled, proposed, skipped, state }
+}
+
+/** Fire-and-forget 版本：写路径/定时器用，失败只记状态不抛异常。 */
+export function tencentPushAsync(root: string): void {
+  void tencentPush(root).catch(() => {
+    // 网络/配置失败已写入 tencent-state.json；下一次触发再试。
+  })
+}

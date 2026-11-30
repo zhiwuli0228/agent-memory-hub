@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { PANEL_HTML } from './panel.js'
-import { handleApi, type ApiState } from './server.js'
+import { handleApi, handleTencentRoute, type ApiState } from './server.js'
 import { readFederationRegistry } from '../core/federation-registry.js'
 import { syncOnce } from '../core/federation-runner.js'
+import { tencentPushAsync } from '../core/tencent-sync.js'
 
 /**
  * HTTP adapter: thin node:http server delegating to the pure handleApi
@@ -75,6 +76,9 @@ export function startServer(state: ApiState, options?: ServeOptions): ReturnType
       if (Date.now() - lastSyncAt < registry.autoSync.intervalSeconds * 1000) return
       lastSyncAt = Date.now()
       syncOnce(state.hubRoot)
+      // ADR-0035: keep the Tencent data plane fresh on the same cadence
+      // (best-effort; the engine is a no-op when disabled/unconfigured).
+      tencentPushAsync(state.hubRoot)
     } catch {
       // Network/SSH failure must not take the panel down; next tick retries.
     }
@@ -144,7 +148,11 @@ async function route(state: ApiState, req: IncomingMessage, res: ServerResponse,
       : presented !== null && options?.domainTokens !== undefined && Object.entries(options.domainTokens).find(([, v]) => v === presented) !== undefined
         ? { role: 'domain' as const, domainId: Object.entries(options.domainTokens).find(([, v]) => v === presented)?.[0] }
         : undefined
-    const response = handleApi(state, req.method ?? 'GET', path, body, auth)
+    // ADR-0035: Tencent data-plane routes are async (network calls) and are
+    // handled outside the synchronous handleApi switch.
+    const response = path.startsWith('/api/tencent/')
+      ? await handleTencentRoute(state, req.method ?? 'GET', path, body)
+      : handleApi(state, req.method ?? 'GET', path, body, auth)
     res.writeHead(response.status, { 'content-type': 'application/json' })
     res.end(JSON.stringify(response.body))
     return

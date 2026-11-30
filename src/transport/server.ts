@@ -43,6 +43,8 @@ import {
 } from '../core/federation-registry.js'
 import { pushBackupAsync, syncOnce } from '../core/federation-runner.js'
 import { buildIndex, emptyMetrics, search, type SearchIndex, type SearchMetrics } from '../core/search.js'
+import { getTencentKey, hasTencentKey, readTencentConfig, saveTencentConfig, setTencentKey } from '../core/tencent-config.js'
+import { tencentPull, tencentPush, tencentPushAsync, tencentStatus } from '../core/tencent-sync.js'
 
 /**
  * ADR-0022: intake-side twin detection (proposal title vs pending queue and
@@ -868,6 +870,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
         state.metrics = emptyMetrics(state.index)
         pushBackupAsync(state.hubRoot)
+        tencentPushAsync(state.hubRoot)
         return ok({ deprecated: deprecateMatch[1] ?? '', reason, git: autoCommit(state.hubRoot, `deprecate: ${deprecateMatch[1]} (${reason})`) })
       })
     }
@@ -954,6 +957,7 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
         state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
         state.metrics = emptyMetrics(state.index)
         pushBackupAsync(state.hubRoot)
+        tencentPushAsync(state.hubRoot)
         return ok({ updated: updated.id, version: updated.version, layer: requestedLayer ?? memoryLayer(existing.frontmatter), git: autoCommit(state.hubRoot, `update: ${updated.id}@v${updated.version}`) })
       })
     }
@@ -1100,6 +1104,8 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
     // Approved entries land in knowledge/ (already auto-committed per entry);
     // fire the GitHub backup push so the shared tier is fresh after review.
     pushBackupAsync(state.hubRoot)
+    // ADR-0035: personal→私仓 / (admin) shared→公共仓 — best-effort, outbox 兜底.
+    tencentPushAsync(state.hubRoot)
     const failed = results.some((r) => r.error !== undefined)
     return { status: failed ? 207 : 200, body: { results } }
   })
@@ -1131,6 +1137,50 @@ function reject(state: ApiState, id: string, body?: Record<string, unknown>): Ap
   unlinkSync(proposal.path)
   closeReviewedRuns(state.hubRoot)
   return ok({ rejected: id })
+}
+
+/**
+ * ADR-0035 TencentDB data-plane routes. These are async (network calls), so
+ * they are handled outside the synchronous `handleApi` switch — the HTTP
+ * adapter awaits this handler for `/api/tencent/*` paths.
+ */
+export async function handleTencentRoute(
+  state: ApiState,
+  method: string,
+  path: string,
+  body?: Record<string, unknown>,
+): Promise<ApiResponse> {
+  const root = state.hubRoot
+  if (method === 'GET' && path === '/api/tencent/status') {
+    return ok(await tencentStatus(root))
+  }
+  if (method === 'POST' && path === '/api/tencent/config') {
+    if (typeof body?.['apiKey'] === 'string') setTencentKey(root, body['apiKey'])
+    const config = saveTencentConfig(root, {
+      ...(typeof body?.['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
+      ...(typeof body?.['url'] === 'string' ? { url: body['url'] } : {}),
+      ...(typeof body?.['serviceId'] === 'string' ? { serviceId: body['serviceId'] } : {}),
+      ...(typeof body?.['userId'] === 'string' ? { userId: body['userId'] } : {}),
+      ...(typeof body?.['teamId'] === 'string' ? { teamId: body['teamId'] } : {}),
+      ...(typeof body?.['agentId'] === 'string' ? { agentId: body['agentId'] } : {}),
+      ...(typeof body?.['admin'] === 'boolean' ? { admin: body['admin'] } : {}),
+      ...(typeof body?.['pushPersonal'] === 'boolean' ? { pushPersonal: body['pushPersonal'] } : {}),
+      ...(typeof body?.['pushTeam'] === 'boolean' ? { pushTeam: body['pushTeam'] } : {}),
+    })
+    return ok({ config: { ...config, apiKey: undefined }, hasKey: hasTencentKey(root) })
+  }
+  if (method === 'POST' && path === '/api/tencent/push') {
+    const result = await tencentPush(root)
+    return result.ok ? ok(result) : bad(400, result.error ?? 'tencent push failed', result)
+  }
+  if (method === 'POST' && path === '/api/tencent/pull') {
+    const result = await tencentPull(root)
+    // Candidates land in pending/ — refresh the index so the panel sees them.
+    state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+    state.metrics = emptyMetrics(state.index)
+    return result.ok ? ok(result) : bad(400, result.error ?? 'tencent pull failed', result)
+  }
+  return bad(404, `unknown tencent route: ${method} ${path}`)
 }
 
 // Re-export for the server adapter + CLI.

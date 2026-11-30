@@ -111,6 +111,12 @@ docs/
 - [03-usage/memory-layers.md](03-usage/memory-layers.md) — 本地 L1/L2/L3 字段与本地优先
 - [03-usage/remote-registry.md](03-usage/remote-registry.md) — 远程仓库注册表、凭据加密、自动同步 API
 
+## 腾讯数据面路由（ADR-0035，2026-12-01）
+
+- [01-architecture/decisions/ADR-0035-tencentdb-routing.md](01-architecture/decisions/ADR-0035-tencentdb-routing.md) — 个人→私仓（本人直连）、团队/部门→公共仓（仅管理员 hub 推送）、按用户划分；user_key 加密、outbox 兜底
+- `memhub tencent status|push|pull|config` — CLI 入口；面板 设置 → 腾讯 TencentDB 数据面
+- 上一代融合实现参考：`dsh-memory-hub`（0.7.0）的 `src/tencent-client.ts` / `src/tencent-sync.ts`（本次已按 ADR-0035 门禁重写进本仓 `src/core/tencent-*`）
+
 ## 定时蒸馏（ADR-0031）入口
 
 - [01-architecture/decisions/ADR-0031-scheduled-distillation.md](01-architecture/decisions/ADR-0031-scheduled-distillation.md) — 配置在面板、执行在宿主、审核独立队列、水位事务

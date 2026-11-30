@@ -88,6 +88,16 @@ function encrypt(root: string, value: string): string {
   return [iv, cipher.getAuthTag(), enc].map((b) => b.toString('base64')).join('.')
 }
 
+/** Shared by other record stores (e.g. Tencent user keys) that reuse the same hub key. */
+export function encryptSecret(root: string, value: string): string {
+  return encrypt(root, value)
+}
+
+/** Shared by other record stores (e.g. Tencent user keys) that reuse the same hub key. */
+export function decryptSecret(root: string, value: string): string {
+  return decrypt(root, value)
+}
+
 function decrypt(root: string, value: string): string {
   const [ivRaw, tagRaw, dataRaw] = value.split('.')
   if (!ivRaw || !tagRaw || !dataRaw) return ''
