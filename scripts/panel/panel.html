@@ -1979,14 +1979,21 @@ function ScenarioPane({ active, navCount }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   const [scenes, setScenes] = useState([]);
+  const [allEntries, setAllEntries] = useState([]);
   const [selected, setSelected] = useState(null);
+  const [atom, setAtom] = useState(null);
+  const [binding, setBinding] = useState(false);
+  const [picked, setPicked] = useState(new Set());
+  const [filter, setFilter] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
     const r = await j('/api/entries');
     if (!r.ok) { setErr({ title: '场景加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }); setLoading(false); return; }
-    const list = (r.data.entries ?? []).filter((e) => e.layer === 'L2' && e.status === 'accepted');
+    const all = r.data.entries ?? [];
+    const list = all.filter((e) => e.layer === 'L2' && e.status === 'accepted');
     setScenes(list);
+    setAllEntries(all.filter((e) => e.layer === 'L1' && e.status === 'accepted'));
     if (navCount) navCount(list.length);
     setLoading(false);
   }, [navCount]);
@@ -1997,10 +2004,31 @@ function ScenarioPane({ active, navCount }) {
     const r = await j('/api/entries/' + encodeURIComponent(id));
     if (!r.ok) return;
     setSelected({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '', scenario: r.data.scenario ?? {}, created: r.data.frontmatter?.created, updated: r.data.frontmatter?.updated });
+    setBinding(false); setPicked(new Set()); setAtom(null);
+  };
+  const openAtom = async (id) => {
+    const r = await j('/api/entries/' + encodeURIComponent(id));
+    if (!r.ok) return;
+    setAtom({ id, frontmatter: r.data.frontmatter ?? {}, body: r.data.body ?? '' });
+  };
+  const beginBind = () => {
+    setBinding(true);
+    setPicked(new Set((selected?.scenario?.refs ?? []).map((r) => r.id)));
+  };
+  const togglePicked = (id) => setPicked((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const saveBindings = async () => {
+    const r = await j('/api/entries/' + encodeURIComponent(selected.id) + '/update', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scenario: { refs: [...picked] } }),
+    });
+    if (!r.ok) return;
+    await openScene(selected.id);
+    await load();
   };
 
   if (loading && scenes.length === 0) return html`<${Loading} />`;
   if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${load} />`;
+  const visibleAtoms = allEntries.filter((e) => filter === '' || e.title.includes(filter) || e.id.includes(filter));
   return html`
     <div>
       <div className="toolbar">
@@ -2036,18 +2064,38 @@ function ScenarioPane({ active, navCount }) {
           </div>
           <h3>关联原子（${selected.scenario.refs?.length ?? 0}）</h3>
           ${selected.scenario.refs?.length ? selected.scenario.refs.map((r) => html`
-            <div className="entryline" key=${r.id}>
+            <div className="entryline" key=${r.id} onClick=${() => openAtom(r.id)} title="点击查看原子详情">
               <span className="id">${r.id}</span>
               <span className="title">${r.title}</span>
               <span className="pill type">${typeLabel(r.type)}</span>
               <span className="pill">${r.status}</span>
             </div>`) : html`<div className="hint">还没有关联原子。</div>`}
+          <div className="row" style=${{ marginTop: 8 }}>
+            <button onClick=${beginBind}>${(selected.scenario.refs?.length ?? 0) > 0 ? '调整关联原子' : '绑定 L1 原子'}</button>
+            <button onClick=${() => setSelected(null)}>关闭</button>
+          </div>
+          ${binding ? html`
+            <div className="evidence" style=${{ display: 'block', marginTop: 10 }}>
+              <div><b>选择 L1 原子</b>（${picked.size} 已选）</div>
+              <input type="text" value=${filter} placeholder="按标题/ID 过滤" onChange=${(e) => setFilter(e.target.value)} />
+              ${visibleAtoms.length === 0 ? html`<div className="hint">没有可绑定的 L1 原子。</div>` : visibleAtoms.map((a) => html`
+                <label className="entryline" key=${a.id} style=${{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input type="checkbox" checked=${picked.has(a.id)} onChange=${() => togglePicked(a.id)} />
+                  <span className="id">${a.id}</span><span className="title">${a.title}</span>
+                </label>`)}
+              <div className="row"><button className="primary" onClick=${saveBindings}>保存关联</button><button onClick=${() => setBinding(false)}>取消</button></div>
+            </div>` : null}
           <pre>${selected.body}</pre>
-          <div className="row"><button onClick=${() => setSelected(null)}>关闭</button></div>
+        </div>` : null}
+      ${atom ? html`
+        <div className="card detail" style=${{ marginTop: 18 }}>
+          <h3>${atom.frontmatter.title} <span className="pill layer">L1 原子</span></h3>
+          <div className="meta"><span className="pill">${atom.id}</span><span className="pill type">${typeLabel(atom.frontmatter.type)}</span></div>
+          <pre>${atom.body}</pre>
+          <div className="row"><button onClick=${() => setAtom(null)}>关闭原子详情</button></div>
         </div>` : null}
     </div>`;
 }
-
 // ---- app shell -----------------------------------------------------------
 function App() {
   const [tab, setTab] = useState('library');
@@ -2128,4 +2176,5 @@ ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
 </script>
 </body>
 </html>
+
 
