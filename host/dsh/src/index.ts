@@ -488,7 +488,17 @@ export function apply(ctx: HostContext, config?: AdapterConfig): void {
   for (const definition of createTools(hubCtx)) {
     const { run, ...rest } = definition
     let toolName = rest.name
-    const existing = ctx.tools.get(toolName)
+    // DSH 0.2.3-alpha renamed the tool-executor rows to tool *registries* and
+    // made `ctx.tools.get()` throw `TOOL_REGISTRY_UNAVAILABLE` until a root is
+    // selected. A plugin applied before that root exists must not abort: an
+    // unavailable lookup only means "conflict state unknown", so register
+    // optimistically and let the (later) root receive the contribution.
+    let existing: ToolDefinition | undefined
+    try {
+      existing = ctx.tools.get(toolName)
+    } catch {
+      existing = undefined
+    }
     if (existing !== undefined) {
       if (conflict === 'skip') {
         ctx.logger?.warn(
@@ -504,7 +514,13 @@ export function apply(ctx: HostContext, config?: AdapterConfig): void {
       name: toolName,
       execute: (args) => run(args),
     }
-    disposers.push(ctx.tools.register(tool))
+    try {
+      disposers.push(ctx.tools.register(tool))
+    } catch (error) {
+      ctx.logger?.warn(
+        `agent-memory-hub-dsh: cannot register ${toolName}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
   }
   ctx.logger?.info(`agent-memory-hub-dsh: ${disposers.length} memory tools registered (hub: ${root})`)
 
@@ -585,4 +601,12 @@ export function apply(ctx: HostContext, config?: AdapterConfig): void {
   ctx.effect?.(() => () => {
     for (const dispose of disposers) dispose()
   }, name)
+  if (process.env['DSH_AMH_DEBUG'] === '1') {
+    // Compatibility diagnostics for host-API shifts (e.g. 0.2.3-alpha's tool
+    // registry roots). Off by default; set DSH_AMH_DEBUG=1 before boot.
+    console.warn(
+      `[amh-debug] tools=${disposers.length} panel=${panelState !== null} ` +
+        `systemPrompt.context=${typeof ctx.systemPrompt?.context === 'function'}`,
+    )
+  }
 }

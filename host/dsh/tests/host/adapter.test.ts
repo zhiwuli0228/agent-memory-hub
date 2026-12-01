@@ -142,6 +142,22 @@ describe('DSH adapter registration', () => {
     expect(adapterName).toBe('agent-memory-hub-dsh')
   })
 
+  it('registers tools when the alpha tool-registry lookup throws (DSH 0.2.3-alpha)', () => {
+    const root = seededRoot()
+    process.chdir(root)
+    const host = mockHost()
+    // 0.2.3-alpha renamed tool executors to registries; ctx.tools.get() throws
+    // TOOL_REGISTRY_UNAVAILABLE until a root is selected. An apply-time lookup
+    // failure means "conflict state unknown", never "skip the plugin".
+    host.ctx.tools.get = () => {
+      throw new Error('TOOL_REGISTRY_UNAVAILABLE')
+    }
+    apply(host.ctx, { root, panelPort: 0 })
+    expect(host.tools.has('memory_search')).toBe(true)
+    expect(host.tools.has('memory_status')).toBe(true)
+    expect(host.tools.size).toBe(9)
+  })
+
   it('creates an absent hub instead of silently disabling itself (ADR-0032)', () => {
     const root = mkdtempSync(join(tmpdir(), 'amh-dsh-empty-'))
     process.chdir(root)
