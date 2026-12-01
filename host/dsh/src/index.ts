@@ -69,11 +69,31 @@ function publishPanelBase(ctx: HostContext, target: PanelTarget): void {
   }, `${name}-panel-base`)
 }
 
+/**
+ * Is the server already listening on `port` actually this hub's console?
+ * A random app squatting on 7777 would otherwise make the DSH sidebar render a
+ * foreign page with no error anywhere; this read-only probe tells them apart.
+ * Never throws, bounded to 800ms.
+ */
+async function panelServesHub(port: number, root: string): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(800) })
+    if (!response.ok) return false
+    const payload = (await response.json()) as { hubRoot?: unknown }
+    if (typeof payload.hubRoot !== 'string') return false
+    const normalize = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    return normalize(payload.hubRoot) === normalize(root)
+  } catch {
+    return false
+  }
+}
+
 function listenWithRetry(
   ctx: HostContext,
   state: ReturnType<typeof hub.createApiState>,
   port: number,
   target: PanelTarget,
+  root: string,
   attempts = 4,
 ): void {
   let server: ReturnType<typeof hub.startServer>
@@ -83,7 +103,7 @@ function listenWithRetry(
     if (attempts > 1) {
       // The previous mount's server may still be draining keep-alive
       // connections; its teardown closes them, so retry shortly.
-      setTimeout(() => listenWithRetry(ctx, state, port, target, attempts - 1), 1000)
+      setTimeout(() => listenWithRetry(ctx, state, port, target, root, attempts - 1), 1000)
       return
     }
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server failed to start: ${error instanceof Error ? error.message : String(error)}`)
@@ -98,7 +118,16 @@ function listenWithRetry(
   })
   server.on('error', (error: NodeJS.ErrnoException) => {
     if (error.code === 'EADDRINUSE') {
-      ctx.logger?.info(`agent-memory-hub-dsh: panel port ${port} already serving — reusing it`)
+      void panelServesHub(port, root).then((ours) => {
+        if (ours) {
+          ctx.logger?.info(`agent-memory-hub-dsh: panel port ${port} already serving this hub — reusing it`)
+          return
+        }
+        ctx.logger?.warn(
+          `agent-memory-hub-dsh: panel port ${port} is occupied by another service (not this memory hub); ` +
+            'the DSH panel will not load until that port is free — stop it or set panelPort in the plugin config',
+        )
+      })
       return
     }
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server error: ${error.message}`)
@@ -167,7 +196,7 @@ function startPanelServer(ctx: HostContext, root: string, config?: AdapterConfig
     const state = hub.createApiState(root, undefined, undefined, migrateRoot)
     state.capabilities = { models: [], presets: [], scheduleDriver: 'dsh' }
     publishPanelBase(ctx, target)
-    listenWithRetry(ctx, state, port, target)
+    listenWithRetry(ctx, state, port, target, root)
     return state
   } catch (error) {
     ctx.logger?.warn(`agent-memory-hub-dsh: panel server failed to start: ${error instanceof Error ? error.message : String(error)}`)

@@ -63,7 +63,7 @@ export {
   addGroup,
 } from './core/federation-registry.js'
 export type { FederationRegistry, FederationRemoteRecord, MaskedRemote, FederationAutoSync, RemoteRole } from './core/federation-registry.js'
-export { syncOnce } from './core/federation-runner.js'
+export { syncOnce, syncOnceAsync, runGitAsync, runProcessAsync } from './core/federation-runner.js'
 export type { FederationSyncResult } from './core/federation-runner.js'
 
 // Atomic writes

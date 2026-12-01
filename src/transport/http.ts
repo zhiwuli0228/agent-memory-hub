@@ -2,7 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { PANEL_HTML } from './panel.js'
 import { handleApi, handleTencentRoute, type ApiState } from './server.js'
 import { readFederationRegistry } from '../core/federation-registry.js'
-import { syncOnce } from '../core/federation-runner.js'
+import { syncOnceAsync } from '../core/federation-runner.js'
+import { buildIndex, emptyMetrics } from '../core/search.js'
 import { tencentPushAsync } from '../core/tencent-sync.js'
 
 /**
@@ -68,19 +69,34 @@ export function startServer(state: ApiState, options?: ServeOptions): ReturnType
   server.listen(options?.port ?? 7777, options?.host ?? '127.0.0.1')
   // Pull-only auto sync: local is the cache; remote is a supplement. Never
   // resets a diverged local branch, and runs only when explicitly enabled.
+  //
+  // This timer lives inside the DSH host process, so it MUST stay async: the
+  // old `syncOnce` used spawnSync and froze the whole host for up to a minute
+  // whenever an SSH port hung (a dead tunnel / blocked GitHub). `syncOnceAsync`
+  // spawns git off-thread and has a hard timeout; a failing remote only logs.
   let lastSyncAt = 0
+  let syncInFlight = false
   const syncTimer = setInterval(() => {
+    if (syncInFlight) return
     try {
       const registry = readFederationRegistry(state.hubRoot)
       if (!registry.autoSync.enabled) return
       if (Date.now() - lastSyncAt < registry.autoSync.intervalSeconds * 1000) return
       lastSyncAt = Date.now()
-      syncOnce(state.hubRoot)
+      syncInFlight = true
+      void syncOnceAsync(state.hubRoot)
+        .catch(() => {
+          // Network/SSH failure must not take the panel down; next tick retries.
+        })
+        .finally(() => {
+          syncInFlight = false
+        })
       // ADR-0035: keep the Tencent data plane fresh on the same cadence
       // (best-effort; the engine is a no-op when disabled/unconfigured).
       tencentPushAsync(state.hubRoot)
     } catch {
-      // Network/SSH failure must not take the panel down; next tick retries.
+      syncInFlight = false
+      // Config read failure must not take the panel down either.
     }
   }, 30_000)
   syncTimer.unref?.()
@@ -149,14 +165,29 @@ async function route(state: ApiState, req: IncomingMessage, res: ServerResponse,
         ? { role: 'domain' as const, domainId: Object.entries(options.domainTokens).find(([, v]) => v === presented)?.[0] }
         : undefined
     // ADR-0035: Tencent data-plane routes are async (network calls) and are
-    // handled outside the synchronous handleApi switch.
-    const response = path.startsWith('/api/tencent/')
-      ? await handleTencentRoute(state, req.method ?? 'GET', path, body)
-      : handleApi(state, req.method ?? 'GET', path, body, auth)
+    // handled outside the synchronous handleApi switch. Federation "sync now"
+    // is the same kind of call: a slow remote must not freeze the host thread.
+    const response = req.method === 'POST' && path === '/api/federation/sync'
+      ? await runFederationSync(state)
+      : path.startsWith('/api/tencent/')
+        ? await handleTencentRoute(state, req.method ?? 'GET', path, body)
+        : handleApi(state, req.method ?? 'GET', path, body, auth)
     res.writeHead(response.status, { 'content-type': 'application/json' })
     res.end(JSON.stringify(response.body))
     return
   }
   res.writeHead(404, { 'content-type': 'application/json' })
   res.end(JSON.stringify({ error: `no route: ${req.method} ${path}` }))
+}
+
+/**
+ * `POST /api/federation/sync`: the async twin of the handleApi branch. The
+ * panel "sync now" button used to block the host on a hung SSH port; this
+ * returns `{ok:false,...}` instead of stalling the event loop.
+ */
+async function runFederationSync(state: ApiState): Promise<{ status: number; body: unknown }> {
+  const result = await syncOnceAsync(state.hubRoot)
+  state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
+  state.metrics = emptyMetrics(state.index)
+  return { status: 200, body: result }
 }
