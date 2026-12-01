@@ -38,6 +38,7 @@ TencentDB 是**受控数据面**（非权威），路由规则按**数据层级 
 3. **配置**：`records/tencent.json`（enabled / url / serviceId / userId / teamId / admin / pushPersonal / pushTeam / **autoPush**），user_key 加密存 `records/tencent-secrets.json`（复用 federation 的 AES-GCM key）。
 4. **推送模式（默认手动，2026-12-01 修订）**：`autoPush=false`（默认）→ 审核入库/更新/废弃**不自动推送**，由用户在面板「一键推送」或 `memhub tencent push` 手动选择推送；`autoPush=true`（实时推送开关）→ 审核后自动触发 + 300s 定时兜底。手动推送支持**选择范围**：`target=private|team|all`（私仓/公共仓）+ 可选 `ids=[KNO-…]`（只推指定条目）。类 git 提交：**每次 push/pull 追加一条审计记录**（`records/tencent-push-log.jsonl`：时间、模式 manual/auto、通道、条目 id、条数、成败、错误），面板「推送/同步记录」可查。
 5. **默认零网络**（不变量 4）：`tencent.enabled=false` 时无任何请求、不初始化 client、不注册定时器；`autoPush=false` 时审核路径也不触发腾讯请求（只有 GitHub 备份推送不受影响）。
+6. **连接方式（2026-12-01 对齐官方）**：本实现协议即官方「云数据库 Agent Memory」V3 API（[调用方式](https://cloud.tencent.com/document/product/1813/135146)）：全 POST + JSON、`Authorization: Bearer <API Key>` + `x-tdai-service-id`、信封 `{code,message,request_id,data}`、可选身份头 `x-tdai-user-id / x-tdai-team-id / x-tdai-agent-id`。`agent_id` 留空=default agent（自托管实例抽取/查询最稳）；官方云实例多 Agent 场景显式填控制台注册的 agent_id。官方推荐接入 = 控制台云实例三要素（endpoint + API Key + 实例 ID）HTTPS 公网直连；自托管数据面（8420）监听 `0.0.0.0`、本机防火墙全开，安全组放行后可直接 `url=http://43.138.213.197:8420`，未放行时回退 SSH 本地转发 + `url=http://127.0.0.1:8420`。鉴权每用户独立 API Key（`sk-...`）。
 
 ## Consequences
 

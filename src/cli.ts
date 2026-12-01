@@ -1158,6 +1158,7 @@ export function main(argv: string[]): number {
             ...(opt('--url') !== undefined ? { url: opt('--url') as string } : {}),
             ...(opt('--user') !== undefined ? { userId: opt('--user') as string } : {}),
             ...(opt('--team') !== undefined ? { teamId: opt('--team') as string } : {}),
+            ...(opt('--agent') !== undefined ? { agentId: opt('--agent') as string } : {}),
             ...(opt('--service') !== undefined ? { serviceId: opt('--service') as string } : {}),
             ...(flag('enabled') !== undefined ? { enabled: flag('enabled') as boolean } : {}),
             ...(flag('admin') !== undefined ? { admin: flag('admin') as boolean } : {}),
@@ -1177,7 +1178,7 @@ export function main(argv: string[]): number {
         if (sub !== 'status' && sub !== 'push' && sub !== 'pull') {
           throw new HubError(
             ErrorCode.E_VALIDATION,
-            'usage: memhub tencent <status|push|pull|log|config> [--url url] [--user id] [--team id] [--key user_key] [--enabled|--no-enabled] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--auto-push|--no-auto-push] [--target private|team|all] [--ids KNO-1,KNO-2]',
+            'usage: memhub tencent <status|push|pull|log|config> [--url url] [--user id] [--team id] [--agent id] [--key user_key] [--enabled|--no-enabled] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--auto-push|--no-auto-push] [--target private|team|all] [--ids KNO-1,KNO-2]',
           )
         }
         pendingHubSync = (async () => {

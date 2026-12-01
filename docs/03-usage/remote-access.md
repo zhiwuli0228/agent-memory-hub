@@ -24,6 +24,8 @@ GitHub memory-hub-data
 
 **ADR-0035 腾讯数据面**（`memhub tencent status|push|pull|config` / 面板 设置 → 腾讯 TencentDB 数据面）：
 
+官方产品：**云数据库 Agent Memory（TencentDB Agent Memory）V3 API**（[API 简介](https://cloud.tencent.com/document/product/1813/132001) / [调用方式](https://cloud.tencent.com/document/product/1813/135146) / [自研 Agent 接入指引](https://cloud.tencent.com/document/product/1813/132103) / [SDK 简介](https://cloud.tencent.com/document/product/1813/135117)）。本实现的协议即官方 V3：全 POST + JSON，`Authorization: Bearer <API Key>` + `x-tdai-service-id`，信封 `{code,message,request_id,data}`，隔离维度 `team_id > user_id > agent_id > session_id`。
+
 | 数据 | 去向 | 谁推 | 隔离 |
 | --- | --- | --- | --- |
 | 个人（knowledge-private/） | TencentDB **私仓** | 任何用户（本人） | `user_id=<本人>`，team_id 空 |
@@ -31,6 +33,7 @@ GitHub memory-hub-data
 
 - 新知识写通道 = `/v3/conversation/add`（腾讯侧异步抽取为 L1/L2）；失败进 `records/tencent-outbox.jsonl` 幂等重放；
 - `pull` 把本人私仓 L1/L2 增量转为本地 pending 候选（人工批准才入库）；
+- 请求带官方身份头 `x-tdai-user-id / x-tdai-team-id / x-tdai-agent-id`（审计/资产注册）；`agent_id` 留空=default agent（自托管实例最稳），官方云实例多 Agent 场景再显式填控制台注册的 agent_id；
 - user_key 加密存 `records/tencent-secrets.json`，不落明文；默认零网络（未启用不发请求）。
 
 ### 推送模式（默认手动，类 git 提交）
@@ -44,20 +47,37 @@ GitHub memory-hub-data
 - **实时推送**（可选）：面板点「开启实时推送」或 `memhub tencent config --auto-push`，审核入库/更新/废弃后自动触发 + 300s 定时兜底。
 - **审计记录**：每次 push/pull 追加 `records/tencent-push-log.jsonl`（时间/模式/通道/条目/条数/成败）；面板「推送/同步记录」或 `memhub tencent log --root <hub>` 查看。
 
-### 数据面访问（必须的 SSH 隧道）
+### 数据面访问：官方云实例（推荐，HTTPS 公网免隧道）
 
-腾讯 MemoryCore（8420，即 `/v3/*` 数据面）只监听云主机回环，公网安全组未放行 —— 任何机器的 hub 要 push/pull TencentDB，必须先建 SSH 本地转发，并把 `tencent.url` 配成 `http://127.0.0.1:8420`：
+按官方用法：在 [Memory 控制台](https://console.cloud.tencent.com/tdai/memory) 开通并创建 Memory 实例，把「API 接入信息」的三要素填进 hub（面板 设置 → 腾讯 TencentDB 数据面，或 CLI）：
+
+| 配置项 | 取值 | 说明 |
+| --- | --- | --- |
+| `url` | `https://memory.tdai.tencentyun.com`（或实例专属 endpoint） | 官方 V3 服务地址，仅 HTTPS |
+| `user_key` | `sk-...`（API Key） | 对应 `Authorization: Bearer <API Key>` |
+| `service_id` | `tdai-mem-xxxxxxxx` | 实例 ID，对应 `x-tdai-service-id` |
+
+成员 hub 再填 `user_id=<本人>` 勾选「推私仓」；管理员 hub 额外填 `team_id` 勾选「管理员 + 推公共仓」。
 
 ```powershell
-# 后台常驻（脚本见 scripts/cloud-e2e/start-memhub-tunnel.ps1）
+memhub tencent config --root <hub> --url https://memory.tdai.tencentyun.com --service tdai-mem-xxxx --user lizhiwu --team team-ops --admin --push-personal --push-team --key sk-...
+memhub tencent status --root <hub>     # ping ok = 数据面连通
+memhub tencent push --root <hub> --target all   # 一键推送
+```
+
+### 数据面访问：自托管数据面（当前 43.138.213.197:8420，回退形态）
+
+自部署的 MemoryCore（8420，即 `/v3/*` 数据面）监听 `0.0.0.0`、本机防火墙全开；云安全组放行 TCP 8420 后可直接公网直连 `url=http://43.138.213.197:8420`（默认值）。未放行时用 SSH 隧道回退：
+
+```powershell
+# 后台常驻（脚本见 scripts/cloud-e2e/start-memhub-tunnel.ps1，自带掉线自愈 + 登录自启）
 powershell -WindowStyle Hidden -File scripts\cloud-e2e\start-memhub-tunnel.ps1
 # 等价命令：ssh -o BatchMode=yes -N -L 8420:127.0.0.1:8420 memhub-lizhiwu
 ```
 
 - 隧道是本机到 `43.138.213.197` 的加密通道，memory 数据不经过公网明文；
-- 建议开机自启（任务计划程序）或与 DSH 一起常驻；隧道断了 push 会进 outbox，隧道恢复后自动重放；
-- 面板「设置 → 腾讯 TencentDB 数据面」填 `url=http://127.0.0.1:8420`、`user_id=<本人>`、user_key，勾选「推私仓」保存启用；
-- 管理员 hub 额外填 `team_id` 并勾选「管理员 + 推公共仓」。
+- 隧道断了 push 会进 outbox，隧道恢复后自动重放。
+- 自托管形态下 `url=http://127.0.0.1:8420`、`service_id=default`。
 
 不要把 8125 里的运行时记忆和 Git 的 100 条 Markdown 当成同一份。
 

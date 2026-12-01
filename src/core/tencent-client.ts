@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
+
 /**
  * 腾讯 Agent Memory v3 API 客户端（ADR-0035 受控数据面）。
  *
  * 只做 HTTP 封装：无状态、无 DSH 依赖、全部调用带超时与结构化错误。
  * 只在 `tencent.enabled === true` 时被实例化；关闭时没有任何网络请求。
  *
- * 约定（2026-12-01 真机探针，43.138.213.197:8420）：
+ * 约定（官方 V3 API：cloud.tencent.com/document/product/1813/135146「调用方式」，
+ * 真机探针 43.138.213.197:8420 验证）：
  * - 所有端点都是 POST + JSON，信封 `{code, message, request_id, data}`；
- * - 数据面需要 `Authorization: Bearer <user_key>` + `x-tdai-service-id`；
+ * - 请求头：`Authorization: Bearer <API Key>` + `x-tdai-service-id`（必填），
+ *   `x-tdai-user-id / x-tdai-team-id / x-tdai-agent-id / x-request-id`（可选）；
  * - 隔离字段 `team_id / agent_id / user_id / task_id` 放 body（body 优先于 header）；
  * - 私仓 = `user_id=<本人>` + `team_id` 空；公共仓 = `team_id=<团队>`；
  * - 写路径：新知识走 `/v3/conversation/add`（L0 消息，腾讯异步抽取）；
@@ -111,6 +115,11 @@ export class TencentClient {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.config.apiKey}`,
           'x-tdai-service-id': this.config.serviceId,
+          // 官方 V3 身份头（调用方式文档 + 官方 SDK）：审计/资产自动注册用，可选。
+          ...(this.config.userId === '' ? {} : { 'x-tdai-user-id': this.config.userId }),
+          ...(this.config.teamId === '' ? {} : { 'x-tdai-team-id': this.config.teamId }),
+          ...(this.config.agentId === '' ? {} : { 'x-tdai-agent-id': this.config.agentId }),
+          'x-request-id': randomUUID(),
         },
         body: JSON.stringify(body),
         signal: controller.signal,

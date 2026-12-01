@@ -25,13 +25,16 @@ function seed(root: string, scope: { level: 'private' } | { level: 'global' }, t
   } as never, helpers).id
 }
 
-const calls: Array<{ url: string; body: Record<string, unknown> }> = []
+const calls: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = []
 
 function installFetch(options: { failTeam?: boolean } = {}): void {
   calls.length = 0
-  vi.stubGlobal('fetch', async (url: string, init: { body?: string }) => {
+  vi.stubGlobal('fetch', async (url: string, init: { body?: string; headers?: Headers | Record<string, string> }) => {
     const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
-    calls.push({ url, body })
+    const headers = init.headers instanceof Headers
+      ? Object.fromEntries(init.headers.entries())
+      : Object.fromEntries(Object.entries(init.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]))
+    calls.push({ url, body, headers })
     if (url.includes('/v3/scenario/ls')) {
       return new Response(JSON.stringify({ code: 0, message: 'ok', request_id: 'r', data: { entries: [], total: 0 } }), { status: 200 })
     }
@@ -80,6 +83,36 @@ describe('tencent sync (ADR-0035 routing gates)', () => {
     expect(messages[1]?.role).toBe('assistant')
   })
 
+  it('request follows the official V3 call spec (Bearer + service-id + identity headers; agent default omitted)', async () => {
+    saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', teamId: 'team-x', pushPersonal: true, pushTeam: false, admin: false })
+    seed(root, { level: 'private' }, '个人记忆')
+    await tencentPush(root)
+    const call = calls.find((c) => c.url.includes('/v3/conversation/add'))
+    expect(call).toBeDefined()
+    // 官方调用方式（1813/135146）：Authorization Bearer + x-tdai-service-id。
+    expect(call?.headers['authorization']).toBe('Bearer sk-test-key')
+    expect(call?.headers['x-tdai-service-id']).toBe('default')
+    expect(call?.headers['content-type']).toContain('application/json')
+    // 官方身份头（审计 / 资产自动注册）。
+    expect(call?.headers['x-tdai-user-id']).toBe('alice')
+    // 私仓隔离 team_id 为空 → 不发送团队头；agent 默认留空（default agent）→ 不发送 agent 头。
+    expect(call?.headers['x-tdai-team-id']).toBeUndefined()
+    expect(call?.headers['x-tdai-agent-id']).toBeUndefined()
+    expect(typeof call?.headers['x-request-id']).toBe('string')
+    // 默认 agent_id 留空 → body 隔离字段不带 agent_id。
+    expect(call?.body['agent_id']).toBeUndefined()
+    expect(call?.body['user_id']).toBe('alice')
+  })
+
+  it('an explicit agent_id is carried in body + identity header (official multi-agent mode)', async () => {
+    saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', agentId: 'agt-hub-1', pushPersonal: true, pushTeam: false, admin: false })
+    seed(root, { level: 'private' }, '个人记忆')
+    await tencentPush(root)
+    const call = calls.find((c) => c.url.includes('/v3/conversation/add'))
+    expect(call?.body['agent_id']).toBe('agt-hub-1')
+    expect(call?.headers['x-tdai-agent-id']).toBe('agt-hub-1')
+  })
+
   it('admin with pushTeam sends shared entries to the team isolation', async () => {
     saveTencentConfig(root, { enabled: true, url: 'http://tencent.test', userId: 'alice', teamId: 'team-x', pushPersonal: true, pushTeam: true, admin: true })
     const shared = seed(root, { level: 'global' }, '团队记忆')
@@ -89,6 +122,9 @@ describe('tencent sync (ADR-0035 routing gates)', () => {
     const teamCall = calls.find((c) => String(c.body['session_id'] ?? '').includes(shared))
     expect(teamCall?.body['team_id']).toBe('team-x')
     expect(teamCall?.body['user_id']).toBeUndefined()
+    // 官方身份头：团队推送带 x-tdai-team-id（资产注册），无 user 头（公共仓不归属个人）。
+    expect(teamCall?.headers['x-tdai-team-id']).toBe('team-x')
+    expect(teamCall?.headers['x-tdai-user-id']).toBeUndefined()
   })
 
   it('a failed push lands in the outbox and replays on the next run', async () => {

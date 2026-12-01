@@ -1711,7 +1711,7 @@ function SettingsPane({ active }) {
   const [groupName, setGroupName] = useState('');
   const [savingRemote, setSavingRemote] = useState(false);
   const [tencent, setTencent] = useState(null);
-  const [tcForm, setTcForm] = useState({ url: '', userId: '', teamId: '', apiKey: '', admin: false, pushPersonal: true, pushTeam: false, autoPush: false });
+  const [tcForm, setTcForm] = useState({ url: '', userId: '', teamId: '', agentId: '', apiKey: '', admin: false, pushPersonal: true, pushTeam: false, autoPush: false });
   const [busyTencent, setBusyTencent] = useState(false);
   const [pushSel, setPushSel] = useState({ private: true, team: true });
   const [pushIds, setPushIds] = useState('');
@@ -1743,6 +1743,7 @@ function SettingsPane({ active }) {
         url: prev.url || tc.data.url || '',
         userId: prev.userId || tc.data.userId || '',
         teamId: prev.teamId || tc.data.teamId || '',
+        agentId: prev.agentId || tc.data.agentId || '',
         apiKey: prev.apiKey || '',
         admin: tc.data.admin === true,
         pushPersonal: tc.data.pushPersonal === true,
@@ -2058,15 +2059,17 @@ function SettingsPane({ active }) {
           ${tencent?.autoPush === true ? html`<span className="pill" style=${{ background: 'var(--ok)' }}>实时推送</span>` : html`<span className="pill">手动推送（默认）</span>`}
           ${tencent?.admin ? html`<span className="pill">管理员 hub（可推公共仓）</span>` : html`<span className="pill">成员 hub（只推私仓）</span>`}
           <span className="pill">user=${tencent?.userId || '未配置'}</span>
+          ${tencent?.agentId ? html`<span className="pill">agent=${tencent.agentId}</span>` : null}
           ${tencent?.teamId ? html`<span className="pill">team=${tencent.teamId}</span>` : null}
           ${tencent?.ping ? (tencent.ping.ok ? html`<span className="pill" style=${{ color: 'var(--ok)' }}>连通 ✓（${tencent.ping.total} 条）</span>` : html`<span className="pill" style=${{ color: 'var(--danger)' }}>不通：${tencent.ping.error}</span>`) : null}
         </div>
         <div className="row" style=${{ margin: '4px 0' }}>
-          <input type="text" placeholder="数据面 URL（默认 http://43.138.213.197:8420）" value=${tcForm.url} onChange=${(e) => setTcForm({ ...tcForm, url: e.target.value })} style=${{ flex: 2 }} />
+          <input type="text" placeholder="数据面 URL（官方 V3 endpoint，如 https://memory.tdai.tencentyun.com；自托管填 http://43.138.213.197:8420）" value=${tcForm.url} onChange=${(e) => setTcForm({ ...tcForm, url: e.target.value })} style=${{ flex: 2 }} />
           <input type="text" placeholder="本人 user_id" value=${tcForm.userId} onChange=${(e) => setTcForm({ ...tcForm, userId: e.target.value })} style=${{ flex: 1 }} />
           <input type="text" placeholder="团队 team_id（公共仓，admin 用）" value=${tcForm.teamId} onChange=${(e) => setTcForm({ ...tcForm, teamId: e.target.value })} style=${{ flex: 1 }} />
         </div>
         <div className="row" style=${{ margin: '4px 0' }}>
+          <input type="text" placeholder="agent_id（官方云实例多 Agent 用；自托管留空=default）" value=${tcForm.agentId} onChange=${(e) => setTcForm({ ...tcForm, agentId: e.target.value })} style=${{ flex: 1 }} />
           <input type="password" placeholder="user_key（加密保存，留空不改）" value=${tcForm.apiKey} onChange=${(e) => setTcForm({ ...tcForm, apiKey: e.target.value })} style=${{ flex: 3 }} />
           <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.pushPersonal} onChange=${(e) => setTcForm({ ...tcForm, pushPersonal: e.target.checked })} /> 推私仓</label>
           <label style=${{ marginLeft: 6 }}><input type="checkbox" checked=${tcForm.pushTeam} onChange=${(e) => setTcForm({ ...tcForm, pushTeam: e.target.checked })} /> 推公共仓</label>

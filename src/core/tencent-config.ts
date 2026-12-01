@@ -41,7 +41,19 @@ export interface TencentSyncConfig {
   updatedAt: string
 }
 
+/**
+ * 数据面默认地址：自托管数据面（43.138.213.197:8420）。
+ * 官方云实例：填控制台「API 接入信息」的 endpoint（如 https://memory.tdai.tencentyun.com），service_id 填实例 ID（tdai-mem-xxx）。
+ * 云机上 / 走隧道时显式配 http://127.0.0.1:8420。
+ */
 const DEFAULT_URL = 'http://43.138.213.197:8420'
+
+/**
+ * 官方 V3 语义：记忆抽取以 agent_id 为粒度（SDK 必填）。留空 = default agent。
+ * 自托管数据面（8420）默认留空（default agent，抽取/查询行为最稳）；
+ * 官方云实例多 Agent 场景再显式填控制台注册的 agent_id。
+ */
+const DEFAULT_AGENT_ID = ''
 
 function configPath(root: string): string {
   return join(root, 'records', 'tencent.json')
@@ -67,7 +79,7 @@ export function readTencentConfig(root: string): TencentSyncConfig {
     serviceId: typeof raw.serviceId === 'string' && raw.serviceId.trim() !== '' ? raw.serviceId.trim() : 'default',
     userId: typeof raw.userId === 'string' ? raw.userId : '',
     teamId: typeof raw.teamId === 'string' ? raw.teamId : '',
-    agentId: typeof raw.agentId === 'string' ? raw.agentId : '',
+    agentId: typeof raw.agentId === 'string' && raw.agentId.trim() !== '' ? raw.agentId.trim() : DEFAULT_AGENT_ID,
     admin: raw.admin === true,
     pushPersonal: raw.pushPersonal === true,
     pushTeam: raw.pushTeam === true,
