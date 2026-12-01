@@ -1178,7 +1178,7 @@ export function main(argv: string[]): number {
         if (sub !== 'status' && sub !== 'push' && sub !== 'pull') {
           throw new HubError(
             ErrorCode.E_VALIDATION,
-            'usage: memhub tencent <status|push|pull|log|config> [--url url] [--user id] [--team id] [--agent id] [--key user_key] [--enabled|--no-enabled] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--auto-push|--no-auto-push] [--target private|team|all] [--ids KNO-1,KNO-2]',
+            'usage: memhub tencent <status|push|pull|log|config> [--url url] [--user id] [--team id] [--agent id] [--key user_key] [--enabled|--no-enabled] [--admin|--no-admin] [--push-personal|--no-push-personal] [--push-team|--no-push-team] [--auto-push|--no-auto-push] [--target private|team|all]',
           )
         }
         pendingHubSync = (async () => {
@@ -1186,11 +1186,6 @@ export function main(argv: string[]): number {
           if (sub === 'push') {
             const target = opt('--target')
             if (target === 'private' || target === 'team' || target === 'all') options.target = target
-            const ids = opt('--ids')
-            if (ids !== undefined) {
-              const list = ids.split(',').map((s) => s.trim()).filter((s) => s !== '')
-              if (list.length > 0) options.ids = list
-            }
           }
           const result = sub === 'push' ? await tencentPush(root, options) : sub === 'pull' ? await tencentPull(root) : await tencentStatus(root)
           out(result, args.json)

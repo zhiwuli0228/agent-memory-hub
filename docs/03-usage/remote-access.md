@@ -24,28 +24,29 @@ GitHub memory-hub-data
 
 **ADR-0035 腾讯数据面**（`memhub tencent status|push|pull|config` / 面板 设置 → 腾讯 TencentDB 数据面）：
 
-官方产品：**云数据库 Agent Memory（TencentDB Agent Memory）V3 API**（[API 简介](https://cloud.tencent.com/document/product/1813/132001) / [调用方式](https://cloud.tencent.com/document/product/1813/135146) / [自研 Agent 接入指引](https://cloud.tencent.com/document/product/1813/132103) / [SDK 简介](https://cloud.tencent.com/document/product/1813/135117)）。本实现的协议即官方 V3：全 POST + JSON，`Authorization: Bearer <API Key>` + `x-tdai-service-id`，信封 `{code,message,request_id,data}`，隔离维度 `team_id > user_id > agent_id > session_id`。
+官方产品：**云数据库 Agent Memory（TencentDB Agent Memory）V3 API**（[API 简介](https://cloud.tencent.com/document/product/1813/132001) / [调用方式](https://cloud.tencent.com/document/product/1813/135146) / [自研 Agent 接入指引](https://cloud.tencent.com/document/product/1813/132103) / [SDK 简介](https://cloud.tencent.com/document/product/1813/135117)）。本实现的协议即官方 V3：全 POST + JSON，`Authorization: Bearer <API Key>` + `x-tdai-service-id`，信封 `{code,message,request_id,data}`，隔离维度 `team_id > user_id > agent_id > session_id`。**本地为准**：腾讯侧只做 L3 核心镜像（中转存储），L1/L2 不进腾讯、不依赖腾讯侧 LLM 抽取。
 
 | 数据 | 去向 | 谁推 | 隔离 |
 | --- | --- | --- | --- |
-| 个人（knowledge-private/） | TencentDB **私仓** | 任何用户（本人） | `user_id=<本人>`，team_id 空 |
-| 团队/部门共享层 | TencentDB **公共仓** | **仅管理员 hub** | `team_id=<团队>` |
+| 个人已审核 **L3 核心**（knowledge-private/） | TencentDB **私仓核心文件** | 任何用户（本人） | `user_id=<本人>`，team_id 空 |
+| 团队/部门已审核 **L3 核心**（共享层） | TencentDB **公共仓核心文件** | **仅管理员 hub** | `team_id=<团队>` |
+| L1 原子 / L2 场景 | **不进腾讯**（本地为准） | — | — |
 
-- 新知识写通道 = `/v3/conversation/add`（腾讯侧异步抽取为 L1/L2）；失败进 `records/tencent-outbox.jsonl` 幂等重放；
-- `pull` 把本人私仓 L1/L2 增量转为本地 pending 候选（人工批准才入库）；
+- 写通道 = 官方 `/v3/core/write`（**L3 核心镜像**：每作用域一份文件、整份覆盖、版本递增；**零抽取**——腾讯侧不做 LLM 抽取，本地是唯一事实源）；失败进 `records/tencent-outbox.jsonl` 幂等重放；内容哈希不变即跳过（幂等）；
+- `pull` 读回本人私仓核心文件，本地没有且未处理过的条目 → 生成 pending 候选（人工批准才入库），支撑**多机同步**（A 机推、B 机拉）；
 - 请求带官方身份头 `x-tdai-user-id / x-tdai-team-id / x-tdai-agent-id`（审计/资产注册）；`agent_id` 留空=default agent（自托管实例最稳），官方云实例多 Agent 场景再显式填控制台注册的 agent_id；
 - user_key 加密存 `records/tencent-secrets.json`，不落明文；默认零网络（未启用不发请求）。
 
 ### 推送模式（默认手动，类 git 提交）
 
-- **默认手动**：审核通过后**不自动推送**。在面板「一键推送」勾选私仓/公共仓（可只填指定条目 id）后手动推送，或 CLI：
+- **默认手动**：审核通过后**不自动推送**。在面板「一键推送（L3 核心镜像）」勾选私仓/公共仓后手动推送，或 CLI：
   ```powershell
-  memhub tencent push --root <hub> --target all                 # 推全部未推条目
-  memhub tencent push --root <hub> --target private             # 只推私仓
-  memhub tencent push --root <hub> --target team --ids KNO-1,KNO-2   # 只推指定条目到公共仓
+  memhub tencent push --root <hub> --target all                 # 镜像私仓 + 公共仓的 L3 核心
+  memhub tencent push --root <hub> --target private             # 只镜像私仓
+  memhub tencent push --root <hub> --target team                # 只镜像公共仓（管理员）
   ```
 - **实时推送**（可选）：面板点「开启实时推送」或 `memhub tencent config --auto-push`，审核入库/更新/废弃后自动触发 + 300s 定时兜底。
-- **审计记录**：每次 push/pull 追加 `records/tencent-push-log.jsonl`（时间/模式/通道/条目/条数/成败）；面板「推送/同步记录」或 `memhub tencent log --root <hub>` 查看。
+- **审计记录**：每次 push/pull 追加 `records/tencent-push-log.jsonl`（时间/模式/通道/镜像数/条目数/成败）；面板「推送/同步记录」或 `memhub tencent log --root <hub>` 查看。
 
 ### 数据面访问：官方云实例（推荐，HTTPS 公网免隧道）
 

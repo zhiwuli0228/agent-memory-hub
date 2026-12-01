@@ -1714,7 +1714,6 @@ function SettingsPane({ active }) {
   const [tcForm, setTcForm] = useState({ url: '', userId: '', teamId: '', agentId: '', apiKey: '', admin: false, pushPersonal: true, pushTeam: false, autoPush: false });
   const [busyTencent, setBusyTencent] = useState(false);
   const [pushSel, setPushSel] = useState({ private: true, team: true });
-  const [pushIds, setPushIds] = useState('');
   const [tencentLogList, setTencentLogList] = useState([]);
 
   const toast = (msg, kind) => {
@@ -1853,15 +1852,13 @@ function SettingsPane({ active }) {
     setBusyTencent(true);
     const r = await j('/api/tencent/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload ?? {}) });
     setBusyTencent(false);
-    if (r.ok) toast(`推送完成：${r.data.pushed} 条（outbox ${r.data.outboxed}，跳过团队 ${r.data.skippedTeam}）`, 'ok');
+    if (r.ok) toast(`推送完成：镜像 ${r.data.pushed} 份、L3 条目 ${r.data.entries ?? 0} 条（outbox ${r.data.outboxed}，跳过团队 ${r.data.skippedTeam}）`, 'ok');
     else toast('推送失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err');
     load();
   };
   const pushSelected = async () => {
     if (!pushSel.private && !pushSel.team) { toast('请至少勾选一个推送通道', 'err'); return; }
     const payload = { target: pushSel.private && pushSel.team ? 'all' : pushSel.private ? 'private' : 'team' };
-    const ids = pushIds.split(',').map((s) => s.trim()).filter(Boolean);
-    if (ids.length > 0) payload.ids = ids;
     await pushTencent(payload);
   };
   const loadTencentLog = async () => {
@@ -2082,12 +2079,11 @@ function SettingsPane({ active }) {
         </div>
         <div style=${{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
           <div className="row" style=${{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <b>一键推送</b>
+            <b>一键推送（L3 核心镜像）</b>
             <label><input type="checkbox" checked=${pushSel.private} onChange=${(e) => setPushSel({ ...pushSel, private: e.target.checked })} /> 私仓</label>
             <label><input type="checkbox" checked=${pushSel.team} onChange=${(e) => setPushSel({ ...pushSel, team: e.target.checked })} /> 公共仓</label>
-            <input type="text" placeholder="只推指定条目 id（逗号分隔，留空=全部）" value=${pushIds} onChange=${(e) => setPushIds(e.target.value)} style=${{ flex: 2 }} />
             <button className="primary" onClick=${pushSelected} disabled=${busyTencent}>推送</button>
-            <button onClick=${pullTencent} disabled=${busyTencent}>一键同步（拉取私仓候选）</button>
+            <button onClick=${pullTencent} disabled=${busyTencent}>一键同步（拉取私仓核心候选）</button>
           </div>
         </div>
         <div style=${{ marginTop: 10 }}>
@@ -2101,14 +2097,14 @@ function SettingsPane({ active }) {
               <div className="hint" key=${i} style=${{ fontFamily: 'monospace', fontSize: 12 }}>
                 ${r.at?.slice(0, 19).replace('T', ' ')} · ${r.kind === 'push' ? '推送' : '拉取'} · ${r.mode === 'auto' ? '实时' : '手动'} · ${r.target}
                 ${r.ok ? ' ✓' : ' ✗'}
-                ${r.kind === 'push' ? ` · 推 ${r.pushed ?? 0}，outbox ${r.outboxed ?? 0}，跳过团队 ${r.skippedTeam ?? 0}` : ` · 候选 ${r.proposed ?? 0}，跳过 ${r.skipped ?? 0}`}
-                ${r.ids?.length ? ` · ids=${r.ids.slice(0, 6).join(',')}${r.ids.length > 6 ? '…' : ''}` : ''}
+                ${r.kind === 'push' ? ` · 镜像 ${r.pushed ?? 0} 份 / L3 条目 ${r.entries ?? 0} 条，outbox ${r.outboxed ?? 0}，跳过团队 ${r.skippedTeam ?? 0}` : ` · 候选 ${r.proposed ?? 0}，跳过 ${r.skipped ?? 0}`}
+                ${r.ids?.length ? ` · 通道=${r.ids.slice(0, 6).join(',')}${r.ids.length > 6 ? '…' : ''}` : ''}
                 ${r.error ? ` · ${r.error}` : ''}
               </div>
             `)}
           `}
         </div>
-        <div className="hint" style=${{ marginTop: 4 }}>非管理员 hub 的共享层条目一律跳过（skippedTeam），绝不进腾讯；私仓候选拉取后进待审批，人工批准才入库。user_key 加密存 records/tencent-secrets.json，不落明文。推送记录在 records/tencent-push-log.jsonl（append-only）。</div>
+        <div className="hint" style=${{ marginTop: 4 }}>推送 = 把本地已审核的 L3 核心知识镜像到腾讯（官方 /v3/core/write，每通道一份文件、整份覆盖、零抽取）；L1/L2 留在本地不进腾讯。非管理员 hub 的共享层条目一律跳过（skippedTeam），绝不进腾讯；私仓核心候选拉取后进待审批，人工批准才入库。user_key 加密存 records/tencent-secrets.json，不落明文。推送记录在 records/tencent-push-log.jsonl（append-only）。</div>
       </div>
 
       <div className="card">

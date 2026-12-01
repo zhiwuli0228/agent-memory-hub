@@ -1173,10 +1173,6 @@ export async function handleTencentRoute(
   if (method === 'POST' && path === '/api/tencent/push') {
     const options: TencentPushOptions = { mode: 'manual' }
     if (body?.['target'] === 'private' || body?.['target'] === 'team' || body?.['target'] === 'all') options.target = body['target']
-    if (Array.isArray(body?.['ids'])) {
-      const ids = (body['ids'] as unknown[]).filter((id): id is string => typeof id === 'string' && id !== '')
-      if (ids.length > 0) options.ids = ids
-    }
     const result = await tencentPush(root, options)
     return result.ok ? ok(result) : bad(400, result.error ?? 'tencent push failed', result)
   }
