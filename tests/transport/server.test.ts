@@ -204,6 +204,21 @@ describe('panel API', () => {
     expect(listLedger(root).filter((r) => r['type'] === 'proposal.committed')).toHaveLength(2)
   })
 
+  it('batch approval commits git once, not three spawns per item', () => {
+    const { state, root } = seededState()
+    spawnSync('git', ['init', '-q', root])
+    spawnSync('git', ['-C', root, 'config', 'user.email', 'test@local'])
+    spawnSync('git', ['-C', root, 'config', 'user.name', 'test'])
+    const idA = propose(root, 'knowledge', '批量提交A')
+    const idB = propose(root, 'playbooks', '批量提交B')
+    const response = handleApi(state, 'POST', '/api/inbox/approve', { ids: [idA, idB] })
+    expect(response.status).toBe(200)
+    const log = spawnSync('git', ['-C', root, 'log', '--format=%s'], { encoding: 'utf8' }).stdout.trim().split('\n')
+    // The whole batch is one commit; no `approve: <id>@v…` per-item commits.
+    expect(log.filter((line) => line.startsWith('approve: batch of 2 proposals'))).toHaveLength(1)
+    expect(log.filter((line) => /^approve: [A-Z]{3}-\d{6}/.test(line))).toHaveLength(0)
+  })
+
   it('reject removes the pending file and ledgers the rejection with a note', () => {
     const { state, root } = seededState()
     const id = propose(root, 'knowledge', '被拒条目')

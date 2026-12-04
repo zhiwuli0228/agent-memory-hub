@@ -27,6 +27,16 @@ describe('dsh client surface (client.js)', () => {
     expect(src).toMatch(/typeof injected === 'string'/)
   })
 
+  it('keeps the iframe mounted through a slow host (batch approve → probe timeout)', () => {
+    // A batch approval blocks the host for seconds (git commits + writes). The
+    // panel probe must not treat that single slow reply as "offline" and unmount
+    // the console: once online, the iframe stays, with a reconnect banner.
+    expect(src).toContain('reconnecting')
+    expect(src).toContain('everOnline')
+    expect(src).toContain('刷新面板')
+    expect(src).toMatch(/AbortSignal\.timeout\(8000\)/)
+  })
+
   it('is a module-loader factory with a slots-only injection and cleanup-safe polling', () => {
     expect(src).toContain('window.__ModuleLoader__.load')
     expect(src).toContain("id: 'dsh-agent-memory-hub'")

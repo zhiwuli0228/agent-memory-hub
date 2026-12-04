@@ -40,20 +40,37 @@ window.__ModuleLoader__.load({
     }
 
     function Panel() {
-      // 'probing' only ever shows on first mount: probe() itself never
-      // rewinds the status, so a healthy server keeps the iframe mounted
-      // (the old version setStatus('probing') on every probe AND rebuilt
-      // the interval from the [status] dependency — the iframe remounted
-      // forever, which is the "panel never opens / keeps flashing" bug).
-      const [status, setStatus] = React.useState('probing')
+      // The iframe must survive a transient probe failure. A batch approval
+      // runs synchronously in the host process (git commits, writes) and can
+      // block longer than the probe timeout; the old version treated that
+      // single slow reply as "offline", unmounted the iframe, and the reviewer
+      // lost the console mid-approval — the reported "approve → panel crashes".
+      // Once online, the iframe stays mounted forever: a failed probe only
+      // shows a thin reconnect banner, and the page is kept as-is.
+      const [status, setStatus] = React.useState('probing') // probing | online | reconnecting | offline
+      const [reloadKey, setReloadKey] = React.useState(0)
+      const everOnline = React.useRef(false)
       const tickRef = React.useRef(() => {})
 
       React.useEffect(() => {
         let alive = true
         const tick = () => {
-          fetch(`${SERVE_BASE}/api/inbox`, { cache: 'no-store', signal: AbortSignal.timeout(2500) })
-            .then((r) => { if (alive) setStatus(r.ok ? 'online' : 'offline') })
-            .catch(() => { if (alive) setStatus('offline') })
+          // 8s tolerates a short host stall (batch approval); the banner, not
+          // an unmount, covers anything longer.
+          fetch(`${SERVE_BASE}/api/inbox`, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+            .then((r) => {
+              if (!alive) return
+              if (r.ok) {
+                everOnline.current = true
+                setStatus('online')
+              } else {
+                setStatus(everOnline.current ? 'reconnecting' : 'offline')
+              }
+            })
+            .catch(() => {
+              if (!alive) return
+              setStatus(everOnline.current ? 'reconnecting' : 'offline')
+            })
         }
         tickRef.current = tick
         tick()
@@ -61,12 +78,29 @@ window.__ModuleLoader__.load({
         return () => { alive = false; clearInterval(timer) }
       }, [])
 
-      if (status === 'online') {
-        return h('iframe', {
-          src: `${SERVE_BASE}/`,
-          title: 'Agent Memory Hub 审核面板',
-          style: { width: '100%', height: '100%', minHeight: 480, border: 'none', flex: 1 },
-        })
+      if (everOnline.current) {
+        return h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 480, flex: 1 } },
+          status !== 'online'
+            ? h('div', { style: {
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+                padding: '5px 10px', fontSize: 12, color: '#f0d58a',
+                background: 'rgba(210,153,34,.14)', borderBottom: '1px solid rgba(210,153,34,.35)',
+              } },
+              h('span', {}, '记忆中枢响应较慢（批量批准会短暂占用宿主），正在等待…'),
+              h('button', {
+                onClick: () => { setReloadKey((k) => k + 1); tickRef.current() },
+                style: {
+                  padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(210,153,34,.5)',
+                  background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', fontSize: 12,
+                },
+              }, '刷新面板'))
+            : null,
+          h('iframe', {
+            key: reloadKey,
+            src: `${SERVE_BASE}/`,
+            title: 'Agent Memory Hub 审核面板',
+            style: { width: '100%', height: '100%', minHeight: 480, border: 'none', flex: 1 },
+          }))
       }
 
       return h('div', { style: {

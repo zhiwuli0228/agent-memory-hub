@@ -212,7 +212,7 @@ describe('memory_distill tool actions share one implementation', () => {
   it('start → material → finish works without a CLI and advances the watermark', () => {
     const root = freshHub()
     writeDistillConfig(root, { enabled: true, thresholds: { minEvents: 0 } })
-    appendLedger(ledgerPath(root), { ts: '2026-11-29T09:00:00.000Z', action: 'propose', id: 'PRO-000001' })
+    appendLedger(ledgerPath(root), { ts: new Date(Date.now() - 60_000).toISOString(), action: 'propose', id: 'PRO-000001' })
     const started = runDistillAction(root, { action: 'start', trigger: 'manual' }) as { run: DistillRun }
     expect(started.run.id).toMatch(/^RUN-/)
     const material = runDistillAction(root, { action: 'material' }) as { ledgerEvents: unknown[]; instruction: string }

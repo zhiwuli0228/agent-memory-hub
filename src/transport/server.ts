@@ -208,6 +208,7 @@ function commitOne(
   note?: string,
   override = false,
   retireSources?: boolean,
+  commitGit = true,
 ): {
   knowledgeId: string
   version: number
@@ -235,7 +236,14 @@ function commitOne(
   if ('disputed' in committed && committed.disputed) {
     throw new HubError(ErrorCode.E_CONFLICT, committed.reason, { hint: committed.hint, targetId: committed.targetId, baseVersion: committed.baseVersion, currentVersion: committed.currentVersion })
   }
-  const gitCommit = autoCommit(hubRoot, `approve: ${committed.knowledgeId}@v${committed.version} ${proposal.frontmatter.title}`)
+  // One git commit per approval keeps history fine-grained, but a batch loop
+  // must not spawn `git add`/`commit` three times per item: it runs inside the
+  // host process and every spawnSync freezes the Web UI (the panel probe then
+  // times out and the sidebar iframe unmounts). Batch callers pass
+  // `commitGit=false` and commit once after the loop.
+  const gitCommit = commitGit
+    ? autoCommit(hubRoot, `approve: ${committed.knowledgeId}@v${committed.version} ${proposal.frontmatter.title}`)
+    : { committed: false, detail: 'batched' }
   return {
     knowledgeId: committed.knowledgeId,
     version: committed.version,
@@ -1058,6 +1066,11 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
   // ADR-0031 follow-up: approval retires the L1 sources by default; the panel
   // sends false when the reviewer unchecks the box.
   const retireSources = body?.['retireSources'] !== false
+  // Batch approvals commit git once after the loop (see commitOne): a per-item
+  // `git add -A` + commit is 3 spawnSync calls, and 10 items froze the host
+  // for ~4.6s — long enough for the DSH sidebar probe to time out and unmount
+  // the console iframe, which is the "approve → panel crashes" symptom.
+  const batched = ids.length > 1
   return withWriteLock(state.hubRoot, () => {
     const results: Array<{
       proposalId: string
@@ -1074,7 +1087,7 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
     let firstError: HubError | null = null
     for (const id of ids) {
       try {
-        const committed = commitOne(state.hubRoot, id, note, override, retireSources)
+        const committed = commitOne(state.hubRoot, id, note, override, retireSources, !batched)
         results.push({
           proposalId: id,
           knowledgeId: committed.knowledgeId,
@@ -1096,13 +1109,22 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
     if (ids.length === 1 && firstError !== null) {
       return bad(httpStatusFor(firstError), firstError.message, firstError.details)
     }
+    // One commit for the whole batch: same audit trail, O(1) git spawns.
+    if (batched) {
+      const committedRows = results.filter((r) => r.knowledgeId !== undefined && r.error === undefined)
+      if (committedRows.length > 0) {
+        const batchGit = autoCommit(state.hubRoot, `approve: batch of ${committedRows.length} proposals`)
+        for (const row of committedRows) row.git = batchGit
+      }
+    }
     // Refresh the index so the panel search sees new entries.
     state.index = buildIndex(state.hubRoot, () => new Date().toISOString())
     state.metrics = emptyMetrics(state.index)
     // A distillation batch is closed once none of its proposals are pending.
     closeReviewedRuns(state.hubRoot)
-    // Approved entries land in knowledge/ (already auto-committed per entry);
-    // fire the GitHub backup push so the shared tier is fresh after review.
+    // Approved entries land in knowledge/ (already committed: per entry for a
+    // single approval, once per batch for a batch approval); fire the GitHub
+    // backup push so the shared tier is fresh after review.
     pushBackupAsync(state.hubRoot)
     // ADR-0035: personal→私仓 / (admin) shared→公共仓 — best-effort, outbox 兜底.
     tencentPushAsync(state.hubRoot)
