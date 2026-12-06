@@ -556,7 +556,7 @@ export function main(argv: string[]): number {
       case 'search': {
         const root = requireHub(args)
         const query = args._.slice(1).join(' ')
-        if (query === '') throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub search <query> [--detail L0|L1|L2] [--limit n]')
+        if (query === '') throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub search <query> [--detail L0|L1|L2] [--limit n]  (query may be an exact id like API-000001 or API-000001@v2)')
         const state = createState(root, args.workspace)
         const hits = search(state.index, query, {
           workspaceId: state.workspace.workspaceId,

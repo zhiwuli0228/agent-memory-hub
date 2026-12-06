@@ -78,12 +78,15 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
   define({
     name: 'memory_search',
     description:
-      "Search the user's accepted long-term memory (workspace + global, plus the team/domain layer when team is given). Use it before planning or modifying a project, and after a preflight hint points at an entry. Returns ranked hits with summaries; call memory_get for the body and memory_cite after actually using an entry.",
+      "Search the user's accepted long-term memory (workspace + global, plus the team/domain layer when team is given). Use it before planning or modifying a project, and after a preflight hint points at an entry. Returns ranked hits with summaries; call memory_get for the body and memory_cite after actually using an entry. Also accepts an exact knowledge-id locator as the query, e.g. \"API-000001\" or \"API-000001@v2\" (case-insensitive), which resolves straight to that entry.",
     concurrencySafe: true,
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Keywords or a natural-language question.' },
+        query: {
+          type: 'string',
+          description: 'Keywords, a natural-language question, or an exact id locator like "API-000001" / "API-000001@v2".',
+        },
         team: { type: 'string', description: 'Team/domain id — without it, team-layer knowledge is invisible to search.' },
         detail: { type: 'string', enum: ['L0', 'L1', 'L2'], description: 'L0 abstract only; L1 adds summary; L2 adds body.' },
         limit: { type: 'number' },

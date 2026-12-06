@@ -56,8 +56,11 @@ export function tokenize(text: string): string[] {
 // Index
 // ---------------------------------------------------------------------------
 
-/** Field weights: title hits matter most, then summary/tags, then body. */
-const FIELD_WEIGHTS = { title: 3, summary: 2, tags: 2, body: 1 } as const
+/**
+ * Field weights: an exact id mention matters most (the id is the most precise
+ * locator a human can type), then title, then summary/tags, then body.
+ */
+const FIELD_WEIGHTS = { id: 5, title: 3, summary: 2, tags: 2, body: 1 } as const
 
 interface IndexedDoc {
   id: string
@@ -105,6 +108,11 @@ function termBag(entry: KnowledgeEntry): Map<string, number> {
       bag.set(term, (bag.get(term) ?? 0) + weight)
     }
   }
+  // Index the id so "API-000001" and "API-000001@v2" tokenize into
+  // ["api","000001"] / ["api","000001","v2"] and rank the exact entry first
+  // even inside mixed queries ("API-000001 凭据").
+  add(entry.frontmatter.id, FIELD_WEIGHTS.id)
+  add(`${entry.frontmatter.id}@v${entry.frontmatter.version}`, FIELD_WEIGHTS.id)
   add(entry.frontmatter.title, FIELD_WEIGHTS.title)
   add(entry.frontmatter.summary, FIELD_WEIGHTS.summary)
   add(entry.frontmatter.tags.join(' '), FIELD_WEIGHTS.tags)
@@ -196,8 +204,41 @@ const BM25_K1 = 1.2
 const BM25_B = 0.75
 const LOCAL_BOOST = 1.2
 
+/**
+ * "API-000001" / "API-000001@v2" quick lookup (case-insensitive, "@v2" or
+ * "@2" both accepted). An id reference is a precise locator, not a discovery
+ * query: the caller already knows the entry exists, so it resolves straight
+ * against the index — bypassing workspace/team/type filters — and never falls
+ * back to prose ranking. The hub keeps one live version per entry (older
+ * versions live in history/ snapshots), so a requested version that differs
+ * from the current one still returns the entry — the hit's `version` field
+ * reports the actual current version.
+ */
+const EXACT_ID_RE = /^([a-z]{2,5}-\d{6})(?:@v?(\d+))?$/i
+
+function exactIdHit(index: SearchIndex, query: string, options: SearchOptions): SearchHit | null {
+  const match = EXACT_ID_RE.exec(query)
+  if (match === null) return null
+  const doc = index.docs.get(match[1]!.toUpperCase())
+  if (doc === undefined) return null
+  const current = doc.entry.frontmatter.version
+  const wantVersion = match[2] === undefined ? null : Number.parseInt(match[2], 10)
+  const exactVersion = wantVersion !== null && wantVersion === current
+  return toHit(doc, exactVersion ? 1000 : 990, options.detail ?? 'L1')
+}
+
 /** Run a query against the index (pure read). */
 export function search(index: SearchIndex, query: string, options: SearchOptions = {}): SearchHit[] {
+  const trimmed = query.trim()
+  // Exact knowledge-id locator wins over prose ranking ("API-000001@v2").
+  // An id-shaped query is a locator, not prose: resolve it or return nothing —
+  // never fall back to token search, whose numeric fragments ("000001", "v2")
+  // would match unrelated entries.
+  if (EXACT_ID_RE.test(trimmed)) {
+    const exact = exactIdHit(index, trimmed, options)
+    if (exact === null) return []
+    return (options.minScore ?? 0) > exact.score ? [] : [exact]
+  }
   const queryTerms = tokenize(query)
   if (queryTerms.length === 0) return []
   const avgLength = index.docs.size === 0 ? 1 : index.totalLength / index.docs.size

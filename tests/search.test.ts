@@ -126,7 +126,7 @@ describe('search: ranking and detail levels', () => {
     const root = seededHub()
     const index = buildIndex(root, () => 't')
     const all = search(index, 'approval invariant', { workspaceId: 'acme-app' })
-    const filtered = search(index, 'approval invariant', { workspaceId: 'acme-app', minScore: all[0]?.score ?? 0 + 100 })
+    const filtered = search(index, 'approval invariant', { workspaceId: 'acme-app', minScore: (all[0]?.score ?? 0) + 100 })
     expect(filtered).toHaveLength(0)
     const own = search(index, '审批', { workspaceId: 'acme-app', detail: 'L1' })
     expect(own[0]?.scope.level).toBe('global') // only one match anyway; boost exercised indirectly
@@ -144,6 +144,56 @@ describe('search: ranking and detail levels', () => {
     const index = buildIndex(root, () => 't')
     const hits = search(index, '审批', { workspaceId: 'acme-app', types: ['constraint'] })
     expect(hits.every((hit) => hit.type === 'constraint')).toBe(true)
+  })
+})
+
+describe('search: exact id locator (API-000001 / API-000001@v2)', () => {
+  it('an id@version query resolves straight to the entry', () => {
+    const root = seededHub()
+    const index = buildIndex(root, () => 't')
+    const hits = search(index, 'DEC-000001@v1', { workspaceId: 'acme-app' })
+    expect(hits).toHaveLength(1)
+    expect(hits[0]?.id).toBe('DEC-000001')
+    expect(hits[0]?.version).toBe(1)
+    expect(hits[0]?.score).toBe(1000)
+  })
+
+  it('is case-insensitive and accepts both @vN and @N', () => {
+    const root = seededHub()
+    const index = buildIndex(root, () => 't')
+    expect(search(index, 'dec-000001@1', { workspaceId: 'acme-app' })[0]?.id).toBe('DEC-000001')
+    expect(search(index, 'DEC-000001', { workspaceId: 'acme-app' })[0]?.id).toBe('DEC-000001')
+  })
+
+  it('a version mismatch still returns the entry with its real version', () => {
+    const root = seededHub()
+    const index = buildIndex(root, () => 't')
+    const hits = search(index, 'DEC-000001@v9', { workspaceId: 'acme-app' })
+    expect(hits).toHaveLength(1)
+    expect(hits[0]?.id).toBe('DEC-000001')
+    expect(hits[0]?.version).toBe(1)
+  })
+
+  it('unknown ids return nothing without crashing', () => {
+    const root = seededHub()
+    const index = buildIndex(root, () => 't')
+    expect(search(index, 'ZZZ-999999@v1', { workspaceId: 'acme-app' })).toHaveLength(0)
+  })
+
+  it('a precise id resolves across workspaces and wins over type filters', () => {
+    const root = seededHub()
+    const index = buildIndex(root, () => 't')
+    // KNO-000001 is project:other-app — an exact locator still resolves from
+    // acme-app (the caller already knows the entry exists).
+    expect(search(index, 'KNO-000001', { workspaceId: 'acme-app' })[0]?.id).toBe('KNO-000001')
+    expect(search(index, 'DEC-000001', { workspaceId: 'acme-app', types: ['constraint'] })[0]?.id).toBe('DEC-000001')
+  })
+
+  it('id tokens are indexed so mixed queries still rank the entry first', () => {
+    const root = seededHub()
+    const index = buildIndex(root, () => 't')
+    const hits = search(index, 'DEC-000001 租约', { workspaceId: 'acme-app' })
+    expect(hits[0]?.id).toBe('DEC-000001')
   })
 })
 
