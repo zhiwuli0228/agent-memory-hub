@@ -7,7 +7,7 @@ import { nextKnowledgeId, nextProposalId } from './ids.js'
 import { parseIso, nowIso } from './time.js'
 import { isMemoryLayer, roleForLayer } from './layers.js'
 import { parseKnowledgeFile, parseKnowledgeFrontmatter, splitFrontmatter } from './frontmatter.js'
-import type { LedgerRecord } from './ledger.js'
+import { ledgerPath, readLedger, type LedgerRecord } from './ledger.js'
 import type {
   KnowledgeFrontmatter,
   KnowledgeScope,
@@ -659,8 +659,32 @@ export function retargetReferences(
   return out
 }
 
-export type CommitProposalResult =
-  | {
+/**
+ * One-time/self-heal repair: replay `knowledge.retired_by_distill` ledger links
+ * and retarget any L2/L3 references still pointing at the retired sources.
+ * Idempotent; used by `memhub repair references` for hubs whose earlier
+ * approvals (before 1.0.1) left dangling edges.
+ */
+export function repairReferencesFromLedger(
+  root: string,
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+): RetargetedReference[] {
+  const records = readLedger(ledgerPath(root))
+  const replacements = new Map<string, string[]>()
+  const derived = new Set<string>()
+  for (const record of records) {
+    if (record['type'] !== 'knowledge.retired_by_distill') continue
+    if (typeof record['id'] !== 'string' || typeof record['distilledInto'] !== 'string') continue
+    replacements.set(record['id'], [record['distilledInto']])
+    derived.add(record['distilledInto'])
+  }
+  if (replacements.size === 0) return []
+  return retargetReferences(root, replacements, helpers, {
+    skipIds: [...new Set([...replacements.keys(), ...derived])],
+  })
+}
+
+export type CommitProposalResult =  | {
       disputed: true
       proposalId: string
       targetId: string

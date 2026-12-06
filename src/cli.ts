@@ -14,7 +14,7 @@ import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } f
 import { acquireLock, assertFencing, lockInfo, releaseLock } from './core/lock.js'
 import { registerWorkspace, resolveWorkspace } from './core/registry.js'
 import { buildIndex, emptyMetrics, search } from './core/search.js'
-import { commitKnowledge, commitProposal, createProposal, deferProposal, getEntry, isProposalDeferred, listEntries, listProposals, reopenProposal } from './core/store.js'
+import { commitKnowledge, commitProposal, createProposal, deferProposal, getEntry, isProposalDeferred, listEntries, listProposals, reopenProposal, repairReferencesFromLedger } from './core/store.js'
 import { splitFrontmatter } from './core/frontmatter.js'
 import { analyzeCurate } from './core/curate.js'
 import { validateHub } from './core/validate.js'
@@ -461,6 +461,19 @@ export function main(argv: string[]): number {
   const command = args._[0]
   try {
     switch (command) {
+      case 'repair': {
+        // Replay retired_by_distill ledger links and fix L2/L3 references that
+        // still point at sources retired before 1.0.1. Idempotent.
+        if (args._[1] !== 'references') {
+          throw new HubError(ErrorCode.E_VALIDATION, 'usage: memhub repair references [--root <hub>]')
+        }
+        const root = requireHub(args)
+        const retargeted = repairReferencesFromLedger(root, {
+          appendLedger: (r, record) => appendLedger(ledgerPath(r), record as never),
+        })
+        out({ ok: true, retargeted })
+        return 0
+      }
       case 'migrate': {
         // Move the authoritative hub directory. Default is copy + verify
         // (old path stays as a backup); --move removes it only after verify.
@@ -1897,6 +1910,10 @@ function printHelp(): void {
                                       copy + verify the whole hub, then switch
                                       DSH plugin root; --move deletes the old
                                       directory only after verification
+  memhub repair references [--root <dir>]
+                                      replay distill retirement ledger and
+                                      retarget L2/L3 scenario_refs/derived_from
+                                      (idempotent; for pre-1.0.1 hubs)
   memhub install <host> [--root <dir>] [--home <dir>] [--no-env]
                                       register the MCP server into a host's
                                       config (claude-code | opencode | gemini |
