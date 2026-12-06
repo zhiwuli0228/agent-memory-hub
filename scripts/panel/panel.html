@@ -21,6 +21,9 @@
     --danger: #f85149;
     --warn: #d29922;
     --individual: #ff9e9e;
+    --accent-memory: #5b8cff;
+    --accent-review: #e0a44a;
+    --accent-system: #8fa3bf;
     --batch: #8ee39b;
     --radius: 12px;
     --shadow: 0 10px 30px rgba(0, 0, 0, .35);
@@ -33,23 +36,27 @@
     background:
       radial-gradient(1100px 700px at 15% -10%, rgba(77, 124, 255, .14), transparent 60%),
       radial-gradient(900px 600px at 110% 0%, rgba(63, 185, 80, .08), transparent 55%),
+      radial-gradient(820px 520px at 80% 105%, rgba(224, 164, 74, .05), transparent 62%),
       var(--bg);
     color: var(--text);
     min-height: 100vh;
   }
   .layout { display: flex; min-height: 100vh; }
   .sidebar {
-    width: 228px; flex: 0 0 228px; position: sticky; top: 0; height: 100vh;
+    width: 236px; flex: 0 0 236px; position: sticky; top: 0; height: 100vh;
     display: flex; flex-direction: column; gap: 4px; padding: 16px 12px 16px;
-    border-right: 1px solid var(--border-soft); background: rgba(11, 14, 20, .78);
-    backdrop-filter: blur(8px); overflow: auto; z-index: 20;
+    border-right: 1px solid var(--border-soft);
+    background: linear-gradient(180deg, rgba(15, 20, 31, .92), rgba(10, 13, 20, .88));
+    backdrop-filter: blur(10px); overflow: auto; z-index: 20;
   }
   .sidebar .brand { padding: 2px 8px 12px; border-bottom: 1px solid var(--border-soft); margin-bottom: 4px; }
   .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .topbar {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     padding: 14px 28px; border-bottom: 1px solid var(--border-soft);
-    backdrop-filter: blur(8px); background: rgba(11, 14, 20, .72);
+    backdrop-filter: blur(10px);
+    background: linear-gradient(180deg, rgba(19, 25, 38, .92), rgba(11, 14, 20, .78));
+    box-shadow: inset 0 -1px 0 rgba(91, 140, 255, .18);
     position: sticky; top: 0; z-index: 10;
   }
   .topbar h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .2px; }
@@ -63,25 +70,36 @@
     padding: 6px 12px; border-radius: 999px; max-width: 55%; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap;
   }
-  .navgroup { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 6px; }
+  .navgroup { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 8px; }
+  .navgroup.memory { --accent: var(--accent-memory); }
+  .navgroup.review { --accent: var(--accent-review); }
+  .navgroup.system { --accent: var(--accent-system); }
   .navgrouphead {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 9px 8px 4px; cursor: pointer; user-select: none;
-    color: var(--text-faint); font-size: 11px; font-weight: 650; letter-spacing: .5px;
-    text-transform: uppercase;
+    display: flex; align-items: center; gap: 8px;
+    padding: 12px 8px 6px; cursor: pointer; user-select: none;
+    color: var(--text); font-size: 13.5px; font-weight: 700; letter-spacing: .2px;
   }
-  .navgrouphead:hover { color: var(--text-dim); }
+  .navgrouphead::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent); flex: 0 0 auto;
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, .035);
+  }
+  .navgrouphead span:last-child { margin-left: auto; color: var(--text-faint); font-size: 11px; }
+  .navgrouphead:hover { color: #fff; }
   .navitem {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     width: 100%; border: none; border-radius: 8px; background: transparent;
-    color: var(--text-dim); padding: 8px 10px; font: inherit; font-size: 13px;
+    color: var(--text-dim); padding: 7px 10px 7px 14px; font: inherit; font-size: 12.5px;
     cursor: pointer; text-align: left; transition: background .15s, color .15s;
   }
-  .navitem:hover { background: rgba(127, 127, 127, .08); color: var(--text); }
-  .navitem.active { background: rgba(77, 124, 255, .14); color: var(--text); box-shadow: inset 2px 0 0 var(--brand); }
-  .navitem .ico { display: inline-block; width: 17px; text-align: center; opacity: .8; margin-right: 7px; }
+  .navitem:hover { background: rgba(255, 255, 255, .045); color: var(--text); }
+  .navitem.active {
+    background: linear-gradient(90deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .015));
+    color: #fff; box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .navitem .ico { display: inline-block; width: 17px; text-align: center; opacity: .85; margin-right: 7px; }
   .navitem .count {
-    background: var(--brand); color: #fff; font-size: 11px; font-weight: 600;
+    background: var(--accent); color: #10141d; font-size: 11px; font-weight: 700;
     border-radius: 999px; padding: 1px 7px; min-width: 18px; text-align: center;
   }
   .sidefoot {
@@ -2982,7 +3000,7 @@ function App() {
           <h1>memhub <span className="sub">console</span></h1>
         </div>
         ${groups.map((g) => html`
-          <div className="navgroup" key=${g.id}>
+          <div className=${'navgroup ' + g.id} key=${g.id}>
             <div className="navgrouphead" onClick=${() => toggleGroup(g.id)} title=${collapsed.has(g.id) ? '展开分组' : '收起分组'}>
               <span>${g.label}</span>
               <span>${collapsed.has(g.id) ? '▸' : '▾'}</span>
