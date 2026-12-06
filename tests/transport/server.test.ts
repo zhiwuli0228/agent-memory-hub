@@ -296,6 +296,8 @@ describe('panel API', () => {
     expect(PANEL_HTML).toContain('搜索 id / 标题 / 摘要 / 类型 / 来源')
     expect(PANEL_HTML).toContain('搜索账本')
     expect(PANEL_HTML).toContain('搜索节点')
+    expect(PANEL_HTML).toContain('模糊搜索 记忆库 + 待审核')
+    expect(PANEL_HTML).toContain('已入库')
   })
 
   it('panel exposes the two-level menu — level 1 tabs, level 2 status filters (no domain concept)', () => {

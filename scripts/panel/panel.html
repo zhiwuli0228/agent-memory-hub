@@ -392,6 +392,26 @@ function scopeLabel(scope) {
   if (scope.level === 'private') return '私有';
   return String(scope.level);
 }
+// Fuzzy library search: substring, multi-token AND, then subsequence on title+id
+// (so "memry" still finds "memory", and partial Chinese/English input matches).
+function fuzzyItemMatch(item, query) {
+  const qy = String(query ?? '').trim().toLowerCase();
+  if (qy === '') return false;
+  const fields = [item.id, item.title, item.summary, item.type, item.sourceRefs, item.deferReason,
+    scopeLabel(item.scope), layerLabel(layerOf(item)), ...(Array.isArray(item.tags) ? item.tags : [])]
+    .filter((v) => typeof v === 'string' && v !== '')
+    .map((v) => v.toLowerCase());
+  if (fields.some((f) => f.includes(qy))) return true;
+  const tokens = qy.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((t) => fields.some((f) => f.includes(t)))) return true;
+  const hay = ((item.title ?? '') + ' ' + (item.id ?? '')).toLowerCase();
+  let i = 0;
+  for (const ch of hay) {
+    if (ch === qy[i]) i += 1;
+    if (i === qy.length) break;
+  }
+  return i === qy.length;
+}
 function layerBuckets(items) {
   const counts = new Map();
   for (const it of items) counts.set(layerOf(it), (counts.get(layerOf(it)) ?? 0) + 1);
@@ -468,6 +488,7 @@ function MemoryPane({ navCount }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState([]);
   const [searchInfo, setSearchInfo] = useState(null);
+  const [searchCat, setSearchCat] = useState('auto');
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [reason, setReason] = useState('');
@@ -600,23 +621,22 @@ function MemoryPane({ navCount }) {
     refresh();
   };
 
-  const doSearch = async () => {
-    const query = q.trim();
-    if (!query) { clearSearch(); return; }
-    setLoading(true); setErr(null); setDetail(null);
-    const r = await j('/api/search?q=' + encodeURIComponent(query));
-    if (!r.ok) { setErr({ title: '搜索失败', detail: r.data?.error ?? ('HTTP ' + r.status) }); setLoading(false); return; }
-    const hits = r.data.hits ?? [];
-    setSearchHits(hits.map((h) => ({ id: h.id, title: h.title, type: h.type, status: h.status, version: h.version, layer: h.layer ?? layerOf(h), layerRole: h.layerRole, score: h.score, summary: h.summary })));
+  // Library search is locally fuzzy over BOTH review proposals and stored
+  // knowledge (all layers/statuses). No server call: the whole view is already
+  // loaded, so every keystroke stays instant and offline.
+  const applySearch = (value) => {
+    const query = String(value ?? '').trim();
+    if (query === '') { clearSearch(); return; }
     setSearching(true);
     setSearchQuery(query);
-    setSearchInfo({ q: query, count: hits.length });
-    // 命中只显示搜索结果的 L1/L2/L3，不被旧的状态/类型/层过滤条件滤掉
+    setSearchInfo({ q: query });
+    setSearchCat('auto');
     setStatusFilter('all'); setTypeFilter('all'); setLayerFilter('all');
-    setLoading(false);
+    setDetail(null);
   };
+  const doSearch = () => applySearch(q);
   const clearSearch = () => {
-    setSearching(false); setSearchQuery(''); setSearchHits([]); setSearchInfo(null); setQ('');
+    setSearching(false); setSearchQuery(''); setSearchHits([]); setSearchInfo(null); setSearchCat('auto'); setQ('');
     refresh();
   };
   const openEntry = async (id) => {
@@ -778,19 +798,45 @@ function MemoryPane({ navCount }) {
 
   // 已审核的 L2/L3 不再平铺进「记忆库」：它们分别是「场景」页与「核心」页的主体，
   // 记忆库只保留 L1 原子 + 待审核提案 + 已废弃/已取代（可在本页恢复或删除）。
-  const pendingItems = searching ? [] : pending.map((p) => ({ ...p, kind: 'pending' }));
+  // Search hits are split by queue/status so the reviewer never has to guess
+  // which list a hit came from. Default category: pending when there are
+  // pending hits, otherwise accepted; the chips switch between them.
+  const searchPending = searching ? pending.filter((p) => fuzzyItemMatch(p, searchQuery)) : [];
+  const searchEntryHits = searching ? entries.filter((e) => fuzzyItemMatch(e, searchQuery)) : [];
+  const searchCounts = {
+    all: searchPending.length + searchEntryHits.length,
+    pending: searchPending.length,
+    accepted: searchEntryHits.filter((e) => (e.status ?? 'accepted') === 'accepted').length,
+    deprecated: searchEntryHits.filter((e) => e.status === 'deprecated').length,
+    superseded: searchEntryHits.filter((e) => e.status === 'superseded').length,
+  };
+  const resolvedSearchCat = searchCat === 'auto' ? (searchPending.length > 0 ? 'pending' : 'accepted') : searchCat;
+  const pendingItems = searching
+    ? (resolvedSearchCat === 'all' || resolvedSearchCat === 'pending' ? searchPending : []).map((p) => ({ ...p, kind: 'pending' }))
+    : pending.map((p) => ({ ...p, kind: 'pending' }));
   const entryItems = searching
-    ? searchHits.map((h) => ({ ...h, kind: 'entry' }))
+    ? (resolvedSearchCat === 'all'
+        ? searchEntryHits
+        : resolvedSearchCat === 'pending'
+          ? []
+          : searchEntryHits.filter((e) => (e.status ?? 'accepted') === resolvedSearchCat)).map((e) => ({ ...e, kind: 'entry' }))
     : entries
         .filter((e) => !(e.status === 'accepted' && (layerOf(e) === 'L2' || layerOf(e) === 'L3')))
         .map((e) => ({ ...e, kind: 'entry' }));
-  const counts = { all: pendingItems.length + entryItems.length, pending: pendingItems.length };
-  for (const e of entryItems) {
-    const s = e.status ?? 'accepted';
-    counts[s] = (counts[s] ?? 0) + 1;
-  }
+  const counts = (() => {
+    const c = { all: pendingItems.length + entryItems.length, pending: pendingItems.length };
+    for (const e of entryItems) {
+      const s = e.status ?? 'accepted';
+      c[s] = (c[s] ?? 0) + 1;
+    }
+    return c;
+  })();
   let statusItems;
-  if (statusFilter === 'pending') statusItems = pendingItems;
+  if (searching) {
+    statusItems = resolvedSearchCat === 'all'
+      ? [...pendingItems, ...entryItems]
+      : resolvedSearchCat === 'pending' ? pendingItems : entryItems;
+  } else if (statusFilter === 'pending') statusItems = pendingItems;
   else if (statusFilter === 'all') statusItems = [...pendingItems, ...entryItems];
   else statusItems = entryItems.filter((e) => (e.status ?? 'accepted') === statusFilter);
 
@@ -817,13 +863,20 @@ function MemoryPane({ navCount }) {
   return html`
     <div>
       <div className="toolbar">
-        <input type="text" className="grow" placeholder="BM25 检索记忆库…（Enter 搜索）" value=${q}
-          onChange=${(e) => setQ(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') doSearch(); }} />
+        <input type="text" className="grow" placeholder="模糊搜索 记忆库 + 待审核（id / 标题 / 摘要 / 标签 / 证据）…" value=${q}
+          onChange=${(e) => { setQ(e.target.value); applySearch(e.target.value); }} onKeyDown=${(e) => { if (e.key === 'Enter') doSearch(); }} />
         <button onClick=${doSearch}>搜索</button>
         <button onClick=${() => { if (searching) clearSearch(); else refresh(); }}>刷新</button>
       </div>
 
-      <${StatusNav} active=${statusFilter} counts=${counts} onPick=${setStatusFilter} />
+      ${searching ? html`
+        <div className="chiprow">
+          <span className="lbl">分类</span>
+          ${[['all', '全部'], ['pending', '待审核'], ['accepted', '已入库'], ['deprecated', '已废弃'], ['superseded', '已取代']].map(([key, label]) => html`
+            <button key=${key} className=${'chip ' + (resolvedSearchCat === key ? 'active' : '')} onClick=${() => setSearchCat(key)}>
+              ${label}<span className="n">${searchCounts[key] ?? 0}</span>
+            </button>`)}
+        </div>` : html`<${StatusNav} active=${statusFilter} counts=${counts} onPick=${setStatusFilter} />`}
       <${Crumb} parent="记忆库" label=${activeCrumb} />
 
       ${buckets.length > 1 ? html`
@@ -835,7 +888,7 @@ function MemoryPane({ navCount }) {
 
       ${searchInfo ? html`
         <div className="batchbar">
-          <span className="selinfo">🔎 搜索「<b>${searchInfo.q}</b>」：命中 <b>${searchInfo.count}</b> 条</span>
+          <span className="selinfo">🔎 搜索「<b>${searchInfo.q}</b>」：命中 <b>${searchCounts.all}</b> 条（待审核 ${searchCounts.pending} · 已入库 ${searchCounts.accepted} · 已废弃 ${searchCounts.deprecated} · 已取代 ${searchCounts.superseded}）</span>
           <button className="ghost" onClick=${clearSearch}>清除搜索</button>
         </div>` : null}
 
@@ -882,10 +935,12 @@ function MemoryPane({ navCount }) {
           <button className="ghost" onClick=${() => setSelected(new Set())} disabled=${selected.size === 0}>清除选择</button>
         </div>` : null}
 
-      ${visible.length === 0 ? html`<${Empty} icon=${statusFilter === 'deprecated' ? '🗑' : '🔎'}
-          text=${statusFilter === 'deprecated'
-            ? '没有已废弃的条目（废弃后的记忆会出现在这里，可再永久删除）'
-            : statusFilter === 'pending' ? '没有待审核条目' : '该状态下没有条目'} />` : visible.map((it) => it.kind === 'pending' ? html`
+      ${visible.length === 0 ? html`<${Empty} icon="🔎"
+          text=${searching
+            ? '没有匹配「' + (searchInfo?.q ?? searchQuery) + '」的条目；可切换上方分类或更换关键词'
+            : statusFilter === 'deprecated'
+              ? '没有已废弃的条目（废弃后的记忆会出现在这里，可再永久删除）'
+              : statusFilter === 'pending' ? '没有待审核条目' : '该状态下没有条目'} />` : visible.map((it) => it.kind === 'pending' ? html`
         <div className=${'card ' + (selected.has(it.id) ? 'selected' : '')} key=${it.id}>
           <div className="head">
             <input type="checkbox" className="pick" checked=${selected.has(it.id)} onChange=${() => toggle(it.id)} title="勾选后可批量批准" />
