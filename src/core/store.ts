@@ -5,6 +5,7 @@ import { ErrorCode, HubError } from './errors.js'
 import { historyDir, knowledgeDir, pendingDir } from './hub.js'
 import { nextKnowledgeId, nextProposalId } from './ids.js'
 import { parseIso, nowIso } from './time.js'
+import { isMemoryLayer, roleForLayer } from './layers.js'
 import { parseKnowledgeFile, parseKnowledgeFrontmatter, splitFrontmatter } from './frontmatter.js'
 import type { LedgerRecord } from './ledger.js'
 import type {
@@ -421,6 +422,26 @@ export function commitProposal(
       : [])
     .map((id) => id.trim())
     .filter((id) => id !== '')
+  // Maturity layer must survive approval: scenario/core proposals are created
+  // with `extra.layer`/`layer_role` (panel /api/scenarios, /api/cores and
+  // memory_propose layer=L2/L3), but this commit path used to copy only
+  // derived_from/origin/origin_id, silently downgrading accepted entries to
+  // L1. Derive the role from the layer so the pair can never be inconsistent.
+  const rawLayer = proposal.frontmatter.extra['layer']
+  const rawRole = proposal.frontmatter.extra['layer_role']
+  const commitLayer = isMemoryLayer(rawLayer)
+    ? rawLayer
+    : rawRole === 'scenario'
+      ? 'L2'
+      : rawRole === 'core'
+        ? 'L3'
+        : undefined
+  const commitExtra: Record<string, string> = {
+    ...(commitLayer !== undefined ? { layer: commitLayer, layer_role: roleForLayer(commitLayer) } : {}),
+    ...(distilledFrom.length > 0 ? { derived_from: distilledFrom.join(' ') } : {}),
+    ...(proposalOrigin !== undefined ? { origin: proposalOrigin } : {}),
+    ...(originId !== undefined ? { origin_id: originId } : {}),
+  }
   // The frontmatter parser re-types bare numbers, so accept number or numeric string.
   const baseVersion =
     typeof rawBase === 'number' && Number.isFinite(rawBase)
@@ -486,15 +507,8 @@ export function commitProposal(
       tags: proposal.frontmatter.tags,
       body: splitFrontmatter(readFileSync(proposal.path, 'utf8'))?.body ?? '',
       actor: opts?.channel ?? 'human',
-      ...(distilledFrom.length > 0 || proposalOrigin !== undefined || originId !== undefined
-        ? {
-            extra: {
-              ...(distilledFrom.length > 0 ? { derived_from: distilledFrom.join(' ') } : {}),
-              ...(proposalOrigin !== undefined ? { origin: proposalOrigin } : {}),
-              ...(originId !== undefined ? { origin_id: originId } : {}),
-            },
-          }
-        : {}),
+      // Maturity layer + provenance must survive approval (see commitExtra).
+      ...(Object.keys(commitExtra).length > 0 ? { extra: commitExtra } : {}),
     },
     helpers,
   )

@@ -681,6 +681,7 @@ export function portableDistillPrompt(
     '- 去环境细节：具体参数→占位符，per-env 细节单独章节。',
     '- 宁少勿滥：候选数不超过单轮上限；审核疲劳在 20 条后开始。',
     '- 类型决定审核等级：decision/constraint/api-catalog 逐条，其余可批量。',
+    '- 分层：单条原子事实默认 L1；由多条 L1 归纳出的场景/流程用 layer="L2"；跨场景的原则/模板用 layer="L3"（memory_propose 的 layer 参数，批准后保留；不填就按 L1 归档）。',
     '',
     '硬约束：',
     '- **绝不**调用 memory_commit / `memhub inbox approve` / 直接写 knowledge/；批准只能由人在面板「蒸馏审核」（127.0.0.1:7777）或 `memhub inbox approve` 完成。',

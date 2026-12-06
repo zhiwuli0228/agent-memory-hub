@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { initHub } from '../../src/core/hub.js'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from '../../src/core/ledger.js'
-import { createProposal } from '../../src/core/store.js'
+import { createProposal, getEntry } from '../../src/core/store.js'
 import { createApiState, gradeFor, handleApi, type ApiState } from '../../src/transport/server.js'
 import { PANEL_HTML } from '../../src/transport/panel.js'
 import type { LedgerRecord } from '../../src/core/ledger.js'
@@ -219,6 +219,38 @@ describe('panel API', () => {
     expect(log.filter((line) => /^approve: [A-Z]{3}-\d{6}/.test(line))).toHaveLength(0)
   })
 
+  it('approval keeps the proposal maturity layer (L2/L3), not L1', () => {
+    const { state, root } = seededState()
+    const l2 = createProposal(root, {
+      type: 'knowledge',
+      title: '场景层归类测试',
+      summary: 's',
+      scope: { level: 'global' },
+      tags: [],
+      body: 'x',
+      sourceRefs: ['n'],
+      extra: { layer: 'L2', layer_role: 'scenario' },
+    }, ledgerHelpers()).id
+    const l3 = createProposal(root, {
+      type: 'decision',
+      title: '核心层归类测试',
+      summary: 's',
+      scope: { level: 'global' },
+      tags: [],
+      body: 'x',
+      sourceRefs: ['n'],
+      extra: { layer: 'L3', layer_role: 'core' },
+    }, ledgerHelpers()).id
+    for (const [id, layer, role] of [[l2, 'L2', 'scenario'], [l3, 'L3', 'core']] as const) {
+      const response = handleApi(state, 'POST', `/api/inbox/${id}/approve`, { override: true })
+      expect(response.status).toBe(200)
+      const knowledgeId = (response.body as { results: Array<{ knowledgeId: string }> }).results[0]?.knowledgeId
+      const entry = getEntry(root, knowledgeId)
+      expect(entry.frontmatter.extra['layer']).toBe(layer)
+      expect(entry.frontmatter.extra['layer_role']).toBe(role)
+    }
+  })
+
   it('reject removes the pending file and ledgers the rejection with a note', () => {
     const { state, root } = seededState()
     const id = propose(root, 'knowledge', '被拒条目')
@@ -252,6 +284,11 @@ describe('panel API', () => {
     expect(PANEL_HTML).toContain('/api/entries')
     expect(PANEL_HTML).toContain('/api/ledger')
     expect(PANEL_HTML).toContain('/api/journal')
+    // Review UX: a dedicated recycle bin (distilled sources auto-retire into it),
+    // a scope×layer topology overview, and quick search on the deferred queue.
+    expect(PANEL_HTML).toContain('回收站')
+    expect(PANEL_HTML).toContain('作用域拓扑')
+    expect(PANEL_HTML).toContain('搜索 id / 标题 / 摘要 / 证据 / 待确认原因')
   })
 
   it('panel exposes the two-level menu — level 1 tabs, level 2 status filters (no domain concept)', () => {

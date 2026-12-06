@@ -54,8 +54,12 @@
     text-overflow: ellipsis; white-space: nowrap;
   }
   nav {
-    display: flex; gap: 4px; padding: 0 28px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 28px;
     border-bottom: 1px solid var(--border-soft); background: rgba(11, 14, 20, .5);
+  }
+  nav .navlbl {
+    font-size: 11px; letter-spacing: .4px; color: var(--text-faint);
+    font-weight: 600; margin: 0 2px 0 12px; user-select: none;
   }
   nav button {
     border: none; background: none; color: var(--text-dim);
@@ -358,6 +362,14 @@ function layerOf(item) {
   return 'L1';
 }
 function layerLabel(layer) { return LAYER_LABELS[layer] ?? 'L1 原子'; }
+function scopeLabel(scope) {
+  if (!scope) return '未知作用域';
+  if (scope.level === 'global') return '全局/部门';
+  if (scope.level === 'domain') return '领域 ' + (scope.domainId ?? '?');
+  if (scope.level === 'project') return '项目 ' + (scope.workspaceId ?? '?');
+  if (scope.level === 'private') return '私有';
+  return String(scope.level);
+}
 function layerBuckets(items) {
   const counts = new Map();
   for (const it of items) counts.set(layerOf(it), (counts.get(layerOf(it)) ?? 0) + 1);
@@ -1610,6 +1622,7 @@ function DeferredPane({ navCount, active }) {
   const [state, setState] = useState({ loading: true, err: null, items: [] });
   const [retireSources, setRetireSources] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1629,6 +1642,18 @@ function DeferredPane({ navCount, active }) {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (active) load(); }, [active, load]);
   useEffect(() => { if (navCount) navCount(state.items.length); }, [state.items.length, navCount]);
+
+  // Quick review needs quick lookup: filter id / title / summary / evidence /
+  // defer reason client-side so a 50-100 item deferred queue stays usable
+  // without a server round-trip per keystroke.
+  const query = q.trim().toLowerCase();
+  const filtered = query === ''
+    ? state.items
+    : state.items.filter((it) => [it.id, it.title, it.summary, it.sourceRefs, it.deferReason]
+        .filter((v) => typeof v === 'string')
+        .join('\n')
+        .toLowerCase()
+        .includes(query));
 
   const act = async (id, action) => {
     setBusy(true);
@@ -1660,17 +1685,21 @@ function DeferredPane({ navCount, active }) {
   return html`
     <div>
       <div className="statline">
-        <span>待确认 <b>${state.items.length}</b></span>
+        <span>待确认 <b>${state.items.length}</b>${query !== '' ? html` · 匹配 <b>${filtered.length}</b>` : null}</span>
         <span>说明 <b>参考材料，不进入检索/核心知识</b></span>
       </div>
       <div className="batchbar">
+        <input type="search" value=${q} onInput=${(e) => setQ(e.target.value)}
+          placeholder="搜索 id / 标题 / 摘要 / 证据 / 待确认原因…"
+          style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
         <label style=${{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-dim)', cursor: 'pointer' }}>
           <input type="checkbox" checked=${retireSources} onChange=${(e) => setRetireSources(e.target.checked)} />
           批准时同步废弃被蒸馏来源
         </label>
         <button className="ghost" onClick=${load} disabled=${busy}>刷新</button>
       </div>
-      ${state.items.map((it) => html`
+      ${filtered.length === 0 && query !== '' ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的待确认提案。'} />` : null}
+      ${filtered.map((it) => html`
         <div className="card" key=${it.id}>
           <div className="head">
             <div className="body">
@@ -1692,6 +1721,184 @@ function DeferredPane({ navCount, active }) {
             </div>
           </div>
         </div>`)}
+    </div>`;
+}
+
+// ---- 回收站（蒸馏审批后自动废弃的来源在这里统一处理）-------------------------
+function TrashPane({ navCount, active }) {
+  const [state, setState] = useState({ loading: true, err: null, items: [] });
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const toast = (msg, kind) => {
+    const el = document.createElement('div');
+    el.className = 'toast ' + (kind === 'err' ? 'err' : 'ok');
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3600);
+  };
+
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true }));
+    const r = await j('/api/entries');
+    if (!r.ok) { setState({ loading: false, err: { title: '回收站加载失败', detail: r.data?.error ?? ('HTTP ' + r.status) }, items: [] }); return; }
+    const items = (r.data.entries ?? []).filter((e) => e.status === 'deprecated');
+    setState({ loading: false, err: null, items });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
+  useEffect(() => { if (navCount) navCount(state.items.length); }, [state.items.length, navCount]);
+
+  const query = q.trim().toLowerCase();
+  const filtered = query === ''
+    ? state.items
+    : state.items.filter((it) => [it.id, it.title, it.summary, it.type, layerLabel(layerOf(it)), scopeLabel(it.scope)]
+        .filter((v) => typeof v === 'string')
+        .join('\n')
+        .toLowerCase()
+        .includes(query));
+
+  const restore = async (id) => {
+    const why = window.prompt('恢复 ' + id + ' 为已审核，原因（可留空）：', '');
+    if (why === null) return;
+    setBusy(true);
+    const r = await j('/api/entries/' + encodeURIComponent(id) + '/restore', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: why.trim() || 'restore from trash' }) });
+    setBusy(false);
+    if (!r.ok) { toast('恢复失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已恢复 ' + id + ' → 已审核', 'ok');
+    load();
+  };
+  const purge = async (id, title) => {
+    if (!window.confirm('永久删除 ' + id + '「' + title + '」，不可恢复，确认？')) return;
+    const why = window.prompt('删除 ' + id + ' 的原因（必填，写入账本）：', '');
+    if (why === null) return;
+    if (why.trim() === '') { toast('请填写删除原因', 'err'); return; }
+    setBusy(true);
+    const r = await j('/api/entries/' + encodeURIComponent(id) + '/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: why.trim() }) });
+    setBusy(false);
+    if (!r.ok) { toast('删除失败：' + (r.data?.error ?? ('HTTP ' + r.status)), 'err'); return; }
+    toast('已永久删除 ' + id + '（账本留痕）', 'ok');
+    load();
+  };
+
+  if (state.loading && state.items.length === 0) return html`<${Loading} />`;
+  if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
+  if (state.items.length === 0) {
+    return html`<${Empty} icon="🗑️" text="回收站为空。蒸馏审核批准后，被吸收的来源会自动废弃并出现在这里。" />`;
+  }
+
+  return html`
+    <div>
+      <div className="statline">
+        <span>回收站 <b>${state.items.length}</b>${query !== '' ? html` · 匹配 <b>${filtered.length}</b>` : null}</span>
+        <span>说明 <b>已废弃来源可恢复为已审核，或永久删除（账本留痕）</b></span>
+      </div>
+      <div className="batchbar">
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+          placeholder="搜索 id / 标题 / 摘要 / 类型 / 作用域…"
+          style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+        <button className="ghost" onClick=${load} disabled=${busy}>刷新</button>
+      </div>
+      ${filtered.length === 0 && query !== '' ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的回收站条目。'} />` : null}
+      ${filtered.map((it) => html`
+        <div className="card" key=${it.id}>
+          <div className="head">
+            <div className="body">
+              <h3>${it.title}</h3>
+              <div className="meta">
+                <span className="pill">${it.id}</span>
+                <span className="pill type">${typeLabel(it.type)}</span>
+                <span className="pill">${layerLabel(layerOf(it))}</span>
+                <span className="pill domain">${scopeLabel(it.scope)}</span>
+                <span className="pill deprecated">已废弃</span>
+              </div>
+              ${it.summary ? html`<div className="summary">${it.summary}</div>` : null}
+              <div className="row" style=${{ marginTop: 8 }}>
+                <button className="primary" onClick=${() => restore(it.id)} disabled=${busy}>恢复为已审核</button>
+                <button className="danger" onClick=${() => purge(it.id, it.title)} disabled=${busy}>永久删除</button>
+              </div>
+            </div>
+          </div>
+        </div>`)}
+    </div>`;
+}
+
+// ---- 拓扑：一眼看清 L1/L2/L3 × 作用域分布（只读总览）------------------------
+function TopologyPane({ active }) {
+  const [state, setState] = useState({ loading: true, err: null, entries: [], queues: {} });
+
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true }));
+    const [en, ib] = await Promise.all([j('/api/entries'), j('/api/inbox')]);
+    if (!en.ok) { setState({ loading: false, err: { title: '拓扑加载失败', detail: en.data?.error ?? ('HTTP ' + en.status) }, entries: [], queues: {} }); return; }
+    setState({ loading: false, err: null, entries: en.data.entries ?? [], queues: ib.ok ? (ib.data.queues ?? {}) : {} });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (active) load(); }, [active, load]);
+
+  if (state.loading && state.entries.length === 0) return html`<${Loading} />`;
+  if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
+
+  const accepted = state.entries.filter((e) => e.status === 'accepted');
+  const deprecated = state.entries.filter((e) => e.status === 'deprecated').length;
+  const countLayer = (l) => accepted.filter((e) => layerOf(e) === l).length;
+  const layers = { L1: countLayer('L1'), L2: countLayer('L2'), L3: countLayer('L3') };
+  const groups = new Map();
+  for (const e of accepted) {
+    const label = scopeLabel(e.scope);
+    const g = groups.get(label) ?? { label, total: 0, L1: 0, L2: 0, L3: 0 };
+    g.total += 1;
+    g[layerOf(e)] += 1;
+    groups.set(label, g);
+  }
+  const rows = [...groups.values()].sort((a, b) => b.total - a.total);
+  const queues = state.queues ?? {};
+  const pct = (n, total) => (total === 0 ? 0 : Math.round((n / total) * 100));
+
+  return html`
+    <div>
+      <div className="statline">
+        <span>已入库 <b>${accepted.length}</b></span>
+        <span>L1 <b>${layers.L1}</b></span>
+        <span>L2 场景 <b>${layers.L2}</b></span>
+        <span>L3 核心 <b>${layers.L3}</b></span>
+        <span>回收站 <b>${deprecated}</b></span>
+        <span>待审 <b>${(queues.inbox ?? 0) + (queues.distill ?? 0) + (queues.deferred ?? 0)}</b></span>
+      </div>
+
+      <div className="tierhead">作用域拓扑（已入库条目）</div>
+      ${rows.length === 0 ? html`<${Empty} icon="🧭" text="还没有已入库条目。" />` : rows.map((g) => html`
+        <div className="card" key=${g.label}>
+          <div className="head">
+            <div className="body">
+              <h3>${g.label}</h3>
+              <div className="meta">
+                <span className="pill">共 ${g.total}</span>
+                <span className="pill">L1 ${g.L1}</span>
+                <span className="pill domain">L2 ${g.L2}</span>
+                <span className="pill type">L3 ${g.L3}</span>
+              </div>
+              <div style=${{ display: 'flex', height: 8, borderRadius: 999, overflow: 'hidden', marginTop: 10, background: 'rgba(127,127,127,.18)' }}>
+                <div style=${{ width: pct(g.L1, g.total) + '%', background: '#4d7cff' }}></div>
+                <div style=${{ width: pct(g.L2, g.total) + '%', background: '#3fb950' }}></div>
+                <div style=${{ width: pct(g.L3, g.total) + '%', background: '#d29922' }}></div>
+              </div>
+            </div>
+          </div>
+        </div>`)}
+
+      <div className="tierhead">分层说明</div>
+      <div className="card">
+        <div className="head">
+          <div className="body">
+            <div className="summary">
+              L1 原子事实；L2 场景=多条 L1 归纳出的流程/上下文；L3 核心=跨场景的原则/模板。
+              面板「场景 / 核心」提交的提案、以及 memory_propose 带 layer=L2/L3 的提案，批准后会保留层级；
+              蒸馏产出请在提案里带 layer 参数，否则默认按 L1 归档。
+            </div>
+          </div>
+        </div>
+      </div>
     </div>`;
 }
 
@@ -2329,6 +2536,7 @@ function App() {
   const [deferredCount, setDeferredCount] = useState(null);
   const [scenarioCount, setScenarioCount] = useState(null);
   const [coreCount, setCoreCount] = useState(null);
+  const [trashCount, setTrashCount] = useState(null);
   const [status, setStatus] = useState(null);
 
   const refreshCounts = useCallback(async () => {
@@ -2370,6 +2578,7 @@ function App() {
         <div className="status" title=${statusText}>${statusText}</div>
       </header>
       <nav>
+        <span className="navlbl">记忆</span>
         <button className=${tab === 'library' ? 'active' : ''} onClick=${() => setTab('library')}>
           记忆库 ${pendingCount !== null && pendingCount > 0 ? html`<span className="count">${pendingCount}</span>` : null}
         </button>
@@ -2379,6 +2588,11 @@ function App() {
         <button className=${tab === 'cores' ? 'active' : ''} onClick=${() => setTab('cores')}>
           核心 ${coreCount !== null && coreCount > 0 ? html`<span className="count">${coreCount}</span>` : null}
         </button>
+        <button className=${tab === 'trash' ? 'active' : ''} onClick=${() => setTab('trash')}>
+          回收站 ${trashCount !== null && trashCount > 0 ? html`<span className="count">${trashCount}</span>` : null}
+        </button>
+        <button className=${tab === 'topology' ? 'active' : ''} onClick=${() => setTab('topology')}>拓扑</button>
+        <span className="navlbl">审核</span>
         <button className=${tab === 'distill' ? 'active' : ''} onClick=${() => setTab('distill')}>蒸馏</button>
         <button className=${tab === 'review' ? 'active' : ''} onClick=${() => setTab('review')}>
           蒸馏审核 ${distillCount !== null && distillCount > 0 ? html`<span className="count">${distillCount}</span>` : null}
@@ -2386,6 +2600,7 @@ function App() {
         <button className=${tab === 'deferred' ? 'active' : ''} onClick=${() => setTab('deferred')}>
           待确认 ${deferredCount !== null && deferredCount > 0 ? html`<span className="count">${deferredCount}</span>` : null}
         </button>
+        <span className="navlbl">系统</span>
         <button className=${tab === 'settings' ? 'active' : ''} onClick=${() => setTab('settings')}>设置</button>
         <button className=${tab === 'audit' ? 'active' : ''} onClick=${() => setTab('audit')}>审计</button>
       </nav>
@@ -2393,6 +2608,8 @@ function App() {
         <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}><${MemoryPane} navCount=${setPendingCount} /></div>
         <div className=${'tabpane ' + (tab === 'scenarios' ? 'active' : '')}><${ScenarioPane} active=${tab === 'scenarios'} navCount=${setScenarioCount} /></div>
         <div className=${'tabpane ' + (tab === 'cores' ? 'active' : '')}><${CorePane} active=${tab === 'cores'} navCount=${setCoreCount} /></div>
+        <div className=${'tabpane ' + (tab === 'trash' ? 'active' : '')}><${TrashPane} active=${tab === 'trash'} navCount=${setTrashCount} /></div>
+        <div className=${'tabpane ' + (tab === 'topology' ? 'active' : '')}><${TopologyPane} active=${tab === 'topology'} /></div>
         <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
         <div className=${'tabpane ' + (tab === 'review' ? 'active' : '')}><${DistillReviewPane} active=${tab === 'review'} navCount=${setDistillCount} /></div>
         <div className=${'tabpane ' + (tab === 'deferred' ? 'active' : '')}><${DeferredPane} active=${tab === 'deferred'} navCount=${setDeferredCount} /></div>
