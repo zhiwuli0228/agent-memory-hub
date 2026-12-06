@@ -5,7 +5,7 @@ import { ErrorCode, HubError } from './errors.js'
 import { readExtractState, writeExtractState } from './extract.js'
 import { appendLedger, ledgerPath, readLedger } from './ledger.js'
 import type { LedgerRecord } from './ledger.js'
-import { deprecateEntry, getEntry, isProposalDeferred, listEntries, listProposals, rejectProposal, restoreEntry } from './store.js'
+import { deprecateEntry, getEntry, isProposalDeferred, listEntries, listProposals, rejectProposal, restoreEntry, retargetReferences } from './store.js'
 
 /**
  * Scheduled distillation: configuration + run records (ADR-0031).
@@ -1075,12 +1075,18 @@ export function rollbackDistill(
     deprecateEntry(root, derivedId, options.reason ?? `rolled back distill (sources restored)`, { appendLedger: append })
     derivedDeprecated = true
   }
+  // Reverse the reference migration: L2 scenarios / L3 cores that were pointed
+  // at the distilled entry now point back at the restored sources.
+  const retargeted = derivedDeprecated && restored.length > 0
+    ? retargetReferences(root, new Map([[derivedId, restored]]), { appendLedger: append }, { skipIds: [derivedId, ...restored] })
+    : []
   append(root, {
     type: 'knowledge.distill.rolled_back',
     derivedId,
     restored,
     skipped: skipped.map((s) => s.id),
     deprecateDerived: derivedDeprecated,
+    ...(retargeted.length > 0 ? { retargetedReferences: retargeted } : {}),
     at: new Date().toISOString(),
   })
   return { derivedId, derivedFrom: ids, restored, skipped, derivedDeprecated }

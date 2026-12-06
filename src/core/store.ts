@@ -549,6 +549,14 @@ export function commitProposal(
   const retired = distilledFrom.length > 0 && opts?.retireSources !== false
     ? retireDistilledSources(root, committed.id, distilledFrom.filter((id) => id !== targetId), helpers, opts?.channel)
     : { retired: [] as string[], skipped: [] as Array<{ id: string; status: string }>, errors: [] as Array<{ id: string; error: string }> }
+  const retargeted = retired.retired.length > 0
+    ? retargetReferences(
+        root,
+        new Map(retired.retired.map((id) => [id, [committed.id]])),
+        helpers,
+        { skipIds: [committed.id, ...retired.retired] },
+      )
+    : []
   return {
     knowledgeId: committed.id,
     version: committed.version,
@@ -558,6 +566,7 @@ export function commitProposal(
     ...(retired.retired.length > 0 ? { retiredSources: retired.retired } : {}),
     ...(retired.skipped.length > 0 ? { retireSkipped: retired.skipped } : {}),
     ...(retired.errors.length > 0 ? { retireErrors: retired.errors } : {}),
+    ...(retargeted.length > 0 ? { retargetedReferences: retargeted } : {}),
   }
 }
 
@@ -599,6 +608,57 @@ export function retireDistilledSources(
   return { retired, skipped, errors }
 }
 
+export interface RetargetedReference {
+  id: string
+  fields: Array<{ field: string; before: string; after: string }>
+}
+
+/**
+ * After distillation retires source entries, L2 scenarios (`scenario_refs`)
+ * and L3 cores (`derived_from`) may still point at the retired ids. Rewrite
+ * those reference fields to the distilled replacement so the graph never keeps
+ * dangling/obsolete edges. Surgical line patches preserve all other bytes;
+ * every rewrite is ledgered. `replacements` maps old id -> replacement ids.
+ */
+export function retargetReferences(
+  root: string,
+  replacements: Map<string, string[]>,
+  helpers: { appendLedger: (root: string, record: LedgerRecord) => void },
+  options: { skipIds?: string[]; fields?: string[] } = {},
+): RetargetedReference[] {
+  const fields = options.fields ?? ['scenario_refs', 'derived_from']
+  const skip = new Set(options.skipIds ?? [])
+  const out: RetargetedReference[] = []
+  for (const entry of listEntries(root)) {
+    if (entry.frontmatter.status !== 'accepted' || skip.has(entry.frontmatter.id)) continue
+    const changes: Array<{ field: string; before: string; after: string }> = []
+    for (const field of fields) {
+      const raw = entry.frontmatter.extra[field]
+      if (typeof raw !== 'string' || raw.trim() === '') continue
+      const tokens = raw.split(/\s+/).filter(Boolean)
+      const next: string[] = []
+      for (const token of tokens) {
+        const mapped = replacements.get(token)
+        for (const id of mapped ?? [token]) if (!next.includes(id)) next.push(id)
+      }
+      if (next.length === tokens.length && next.every((id, i) => id === tokens[i])) continue
+      const after = next.join(' ')
+      patchFrontmatterLine(entry.path, field, after)
+      changes.push({ field, before: raw, after })
+    }
+    if (changes.length > 0) {
+      helpers.appendLedger(root, {
+        type: 'knowledge.references_retargeted',
+        id: entry.frontmatter.id,
+        changes,
+        at: new Date().toISOString(),
+      })
+      out.push({ id: entry.frontmatter.id, fields: changes })
+    }
+  }
+  return out
+}
+
 export type CommitProposalResult =
   | {
       disputed: true
@@ -621,6 +681,8 @@ export type CommitProposalResult =
       retiredSources?: string[]
       retireSkipped?: Array<{ id: string; status: string }>
       retireErrors?: Array<{ id: string; error: string }>
+      /** L2/L3 entries whose scenario_refs/derived_from were retargeted. */
+      retargetedReferences?: RetargetedReference[]
     }
 
 /**

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { initHub } from '../../src/core/hub.js'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from '../../src/core/ledger.js'
-import { createProposal, getEntry } from '../../src/core/store.js'
+import { commitKnowledge, createProposal, getEntry } from '../../src/core/store.js'
 import { createApiState, gradeFor, handleApi, type ApiState } from '../../src/transport/server.js'
 import { PANEL_HTML } from '../../src/transport/panel.js'
 import type { LedgerRecord } from '../../src/core/ledger.js'
@@ -279,6 +279,39 @@ describe('panel API', () => {
     expect(entry.frontmatter.extra['scenario_context']).toBe('只有一个 hub 根')
     expect(entry.frontmatter.extra['scenario_outcome']).toBe('先备份再迁移')
     expect(entry.frontmatter.extra['scenario_refs']).toBe('KNO-000051 KNO-000052')
+  })
+
+  it('retires sources and retargets L2/L3 references to the distilled entry, and back on rollback', () => {
+    const { state, root } = seededState()
+    const source = commitKnowledge(root, {
+      type: 'knowledge', title: '引用迁移源条目', summary: '源', scope: { level: 'global' }, tags: [], body: 'source', sourceRefs: ['n'], actor: 'test',
+    }, ledgerHelpers())
+    const scenario = commitKnowledge(root, {
+      type: 'knowledge', title: '引用迁移 L2 场景', summary: '场景', scope: { level: 'global' }, tags: [], body: 'l2', sourceRefs: ['n'], actor: 'test',
+      extra: { layer: 'L2', layer_role: 'scenario', scenario_refs: source.id },
+    }, ledgerHelpers())
+    const core = commitKnowledge(root, {
+      type: 'decision', title: '引用迁移 L3 核心', summary: '核心', scope: { level: 'global' }, tags: [], body: 'l3', sourceRefs: ['n'], actor: 'test',
+      extra: { layer: 'L3', layer_role: 'core', derived_from: source.id },
+    }, ledgerHelpers())
+    const proposal = createProposal(root, {
+      type: 'knowledge', title: '引用迁移合并稿', summary: '合并', scope: { level: 'global' }, tags: [], body: 'merged', sourceRefs: ['n'], distilledFrom: [source.id],
+      extra: { layer: 'L2', layer_role: 'scenario' },
+    }, ledgerHelpers())
+    const approved = handleApi(state, 'POST', `/api/inbox/${proposal.id}/approve`, { override: true })
+    expect(approved.status).toBe(200)
+    const kid = (approved.body as { results: Array<{ knowledgeId: string }> }).results[0]?.knowledgeId
+    const retargeted = (approved.body as { results: Array<{ retargetedReferences?: Array<{ id: string }> }> }).results[0]?.retargetedReferences ?? []
+    expect(retargeted.map((r) => r.id).sort()).toEqual([scenario.id, core.id].sort())
+    expect(getEntry(root, source.id).frontmatter.status).toBe('deprecated')
+    expect(getEntry(root, scenario.id).frontmatter.extra['scenario_refs']).toBe(kid)
+    expect(getEntry(root, core.id).frontmatter.extra['derived_from']).toBe(kid)
+
+    const rolled = handleApi(state, 'POST', '/api/distill/rollback', { derivedId: kid, deprecateDerived: true })
+    expect(rolled.status).toBe(200)
+    expect(getEntry(root, source.id).frontmatter.status).toBe('accepted')
+    expect(getEntry(root, scenario.id).frontmatter.extra['scenario_refs']).toBe(source.id)
+    expect(getEntry(root, core.id).frontmatter.extra['derived_from']).toBe(source.id)
   })
 
   it('reject removes the pending file and ledgers the rejection with a note', () => {

@@ -217,6 +217,7 @@ function commitOne(
   retiredSources?: string[]
   retireSkipped?: Array<{ id: string; status: string }>
   retireErrors?: Array<{ id: string; error: string }>
+  retargetedReferences?: Array<{ id: string; fields: Array<{ field: string; before: string; after: string }> }>
   git: { committed: boolean; detail?: string }
 } {
   const proposal = listProposals(hubRoot).find((p) => p.id === proposalId)
@@ -252,6 +253,7 @@ function commitOne(
     ...(committed.retiredSources !== undefined ? { retiredSources: committed.retiredSources } : {}),
     ...(committed.retireSkipped !== undefined ? { retireSkipped: committed.retireSkipped } : {}),
     ...(committed.retireErrors !== undefined ? { retireErrors: committed.retireErrors } : {}),
+    ...(committed.retargetedReferences !== undefined ? { retargetedReferences: committed.retargetedReferences } : {}),
     git: gitCommit,
   }
 }
@@ -1090,6 +1092,7 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
       retiredSources?: string[]
       retireSkipped?: Array<{ id: string; status: string }>
       retireErrors?: Array<{ id: string; error: string }>
+      retargetedReferences?: Array<{ id: string; fields: Array<{ field: string; before: string; after: string }> }>
       git?: { committed: boolean; detail?: string }
       error?: string
     }> = []
@@ -1106,6 +1109,7 @@ function approve(state: ApiState, ids: string[], body?: Record<string, unknown>)
           ...(committed.retiredSources !== undefined ? { retiredSources: committed.retiredSources } : {}),
           ...(committed.retireSkipped !== undefined ? { retireSkipped: committed.retireSkipped } : {}),
           ...(committed.retireErrors !== undefined ? { retireErrors: committed.retireErrors } : {}),
+          ...(committed.retargetedReferences !== undefined ? { retargetedReferences: committed.retargetedReferences } : {}),
           git: committed.git,
         })
       } catch (error) {
