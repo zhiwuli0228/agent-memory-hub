@@ -1854,10 +1854,21 @@ function TrashPane({ navCount, active }) {
     </div>`;
 }
 
-// ---- 拓扑：一眼看清 L1/L2/L3 × 作用域分布（只读总览）------------------------
+// ---- 拓扑：作用域 → 分层 → 条目 的可下钻动态关系图 -------------------------
+// Self-contained SVG + a small spring/repulsion simulation. No external graph
+// library: the console must stay zero-network (ADR-0010). Click a node to drill
+// down (scope → layer → entry → relations), drag nodes to reshape, zoom with
+// the buttons. Only accepted entries are wired into the graph.
 function TopologyPane({ active }) {
   const [state, setState] = useState({ loading: true, err: null, entries: [], queues: {} });
   const [q, setQ] = useState('');
+  const [path, setPath] = useState([{ kind: 'root' }]);
+  const [view, setView] = useState({ scale: 1 });
+  const [simNonce, setSimNonce] = useState(0);
+  const [, setTick] = useState(0);
+  const posRef = React.useRef(new Map());
+  const dragRef = React.useRef(null);
+  const svgRef = React.useRef(null);
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
@@ -1868,74 +1879,268 @@ function TopologyPane({ active }) {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (active) load(); }, [active, load]);
 
+  const accepted = state.entries.filter((e) => e.status === 'accepted');
+  const current = path[path.length - 1];
+  const entryById = React.useMemo(() => new Map(accepted.map((e) => [e.id, e])), [accepted]);
+  const query = q.trim().toLowerCase();
+  const matchEntry = (e) => query === '' || [e.id, e.title, e.summary, e.type, scopeLabel(e.scope), layerLabel(e.layer)]
+    .filter((v) => typeof v === 'string').join('\n').toLowerCase().includes(query);
+  const matched = accepted.filter(matchEntry);
+
+  // Build the node/edge set for the current drill level.
+  const graph = React.useMemo(() => {
+    const nodes = [];
+    const edges = [];
+    const addNode = (node) => { nodes.push(node); return node.id; };
+    const link = (a, b, type) => edges.push({ a, b, type });
+    if (current.kind === 'root') {
+      addNode({ id: 'root', kind: 'root', label: '记忆中枢', r: 30 });
+      const byScope = new Map();
+      for (const e of matched) {
+        const label = scopeLabel(e.scope);
+        byScope.set(label, (byScope.get(label) ?? 0) + 1);
+      }
+      for (const [label, count] of byScope) {
+        addNode({ id: 'scope:' + label, kind: 'scope', label, count, r: 22 + Math.min(14, Math.sqrt(count) * 4) });
+        link('root', 'scope:' + label, 'contain');
+      }
+    } else if (current.kind === 'scope') {
+      const scopeEntries = matched.filter((e) => scopeLabel(e.scope) === current.scope);
+      addNode({ id: 'scope:' + current.scope, kind: 'scope', label: current.scope, count: scopeEntries.length, r: 26 });
+      for (const layer of ['L1', 'L2', 'L3']) {
+        const count = scopeEntries.filter((e) => layerOf(e) === layer).length;
+        if (count === 0) continue;
+        addNode({ id: 'layer:' + current.scope + ':' + layer, kind: 'layer', layer, scope: current.scope, label: layerLabel(layer), count, r: 20 + Math.min(12, Math.sqrt(count) * 3) });
+        link('scope:' + current.scope, 'layer:' + current.scope + ':' + layer, 'contain');
+      }
+      for (const layer of ['L1', 'L2', 'L3']) {
+        const rows = scopeEntries.filter((e) => layerOf(e) === layer).sort((a, b) => (b.updated ?? '').localeCompare(a.updated ?? ''));
+        for (const e of rows.slice(0, 8)) {
+          addNode({ id: 'entry:' + e.id, kind: 'entry', layer, entry: e, label: e.title, r: 9 + Math.min(6, (e.derivedFrom?.length ?? 0) + (e.scenarioRefs?.length ?? 0)) });
+          link('layer:' + current.scope + ':' + layer, 'entry:' + e.id, 'contain');
+        }
+      }
+    } else if (current.kind === 'layer') {
+      const rows = matched.filter((e) => scopeLabel(e.scope) === current.scope && layerOf(e) === current.layer);
+      addNode({ id: 'layer:' + current.scope + ':' + current.layer, kind: 'layer', layer: current.layer, scope: current.scope, label: layerLabel(current.layer), count: rows.length, r: 26 });
+      const cap = rows.slice(0, 80);
+      for (const e of cap) {
+        addNode({ id: 'entry:' + e.id, kind: 'entry', layer: current.layer, entry: e, label: e.title, r: 10 + Math.min(8, (e.derivedFrom?.length ?? 0) + (e.scenarioRefs?.length ?? 0)) });
+        link('layer:' + current.scope + ':' + current.layer, 'entry:' + e.id, 'contain');
+      }
+      for (const e of cap) {
+        for (const src of (e.derivedFrom ?? [])) if (cap.some((x) => x.id === src)) link('entry:' + e.id, 'entry:' + src, 'derived');
+        for (const src of (e.scenarioRefs ?? [])) if (cap.some((x) => x.id === src)) link('entry:' + e.id, 'entry:' + src, 'scenario');
+        if (e.supersedes !== null && cap.some((x) => x.id === e.supersedes)) link('entry:' + e.id, 'entry:' + e.supersedes, 'supersedes');
+      }
+    } else if (current.kind === 'entry') {
+      const focus = entryById.get(current.id) ?? state.entries.find((e) => e.id === current.id);
+      if (focus) {
+        addNode({ id: 'entry:' + focus.id, kind: 'entry', layer: layerOf(focus), entry: focus, label: focus.title, r: 22 });
+        const related = new Set([
+          ...(focus.derivedFrom ?? []),
+          ...(focus.scenarioRefs ?? []),
+          ...(focus.supersedes ? [focus.supersedes] : []),
+        ]);
+        for (const e of accepted) {
+          if (e.id === focus.id) continue;
+          if ((e.derivedFrom ?? []).includes(focus.id) || (e.scenarioRefs ?? []).includes(focus.id)) related.add(e.id);
+        }
+        for (const rid of related) {
+          const e = entryById.get(rid);
+          if (!e) continue;
+          addNode({ id: 'entry:' + e.id, kind: 'entry', layer: layerOf(e), entry: e, label: e.title, r: 10 + Math.min(8, (e.derivedFrom?.length ?? 0)) });
+          const type = (focus.derivedFrom ?? []).includes(rid) ? 'derived'
+            : (focus.scenarioRefs ?? []).includes(rid) ? 'scenario'
+              : focus.supersedes === rid ? 'supersedes' : 'reference';
+          link('entry:' + focus.id, 'entry:' + e.id, type);
+        }
+      }
+    }
+    return { nodes, edges };
+  }, [current, accepted, matched, entryById, state.entries]);
+
+  const graphKey = graph.nodes.map((n) => n.id).join('|') + '#' + current.kind + ':' + (current.scope ?? '') + ':' + (current.layer ?? '') + ':' + (current.id ?? '');
+
+  // Tiny force simulation: repulsion + spring edges + center gravity.
+  useEffect(() => {
+    const nodes = graph.nodes;
+    if (nodes.length === 0) return;
+    const W = 860, H = 620, cx = W / 2, cy = H / 2;
+    const pos = posRef.current;
+    for (const key of [...pos.keys()]) if (!nodes.some((n) => n.id === key)) pos.delete(key);
+    nodes.forEach((n, i) => {
+      if (!pos.has(n.id)) {
+        const angle = (i / Math.max(1, nodes.length)) * Math.PI * 2;
+        const radius = n.kind === 'root' ? 0 : 150 + (i % 4) * 24;
+        pos.set(n.id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius, vx: 0, vy: 0 });
+      }
+    });
+    let frames = 0;
+    let raf = 0;
+    const step = () => {
+      frames += 1;
+      const arr = nodes.map((n) => ({ n, p: pos.get(n.id) })).filter((x) => x.p);
+      for (let i = 0; i < arr.length; i++) {
+        for (let k = i + 1; k < arr.length; k++) {
+          const a = arr[i], b = arr[k];
+          let dx = b.p.x - a.p.x, dy = b.p.y - a.p.y;
+          let d2 = dx * dx + dy * dy;
+          if (d2 < 1) { d2 = 1; dx = Math.random() - 0.5; dy = Math.random() - 0.5; }
+          const dist = Math.sqrt(d2);
+          const min = (a.n.r ?? 14) + (b.n.r ?? 14) + 26;
+          const force = dist < min ? (min - dist) * 0.3 : 0.6 + 900 / d2;
+          const ux = dx / dist, uy = dy / dist;
+          a.p.vx -= ux * force; a.p.vy -= uy * force;
+          b.p.vx += ux * force; b.p.vy += uy * force;
+        }
+      }
+      for (const e of graph.edges) {
+        const a = pos.get(e.a), b = pos.get(e.b);
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const rest = e.type === 'contain' ? 150 : 100;
+        const force = (dist - rest) * (e.type === 'contain' ? 0.02 : 0.035);
+        const ux = dx / dist, uy = dy / dist;
+        a.vx += ux * force; a.vy += uy * force;
+        b.vx -= ux * force; b.vy -= uy * force;
+      }
+      for (const { p } of arr) {
+        p.vx += (cx - p.x) * 0.002;
+        p.vy += (cy - p.y) * 0.002;
+        p.vx *= 0.82; p.vy *= 0.82;
+        p.x += p.vx; p.y += p.vy;
+        p.x = Math.max(70, Math.min(W - 70, p.x));
+        p.y = Math.max(80, Math.min(H - 80, p.y));
+      }
+      setTick((t) => t + 1);
+      if (frames < 240) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [graphKey, simNonce]);
+
+  const toWorld = (ev) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const rect = svg.getBoundingClientRect();
+    return { x: ((ev.clientX - rect.left) / rect.width) * 860, y: ((ev.clientY - rect.top) / rect.height) * 620 };
+  };
+  const drill = (node) => {
+    if (node.kind === 'scope') setPath((prev) => [...prev, { kind: 'scope', scope: node.label }]);
+    else if (node.kind === 'layer') setPath((prev) => [...prev, { kind: 'layer', scope: node.scope ?? current.scope, layer: node.layer }]);
+    else if (node.kind === 'entry') setPath((prev) => (prev[prev.length - 1].kind === 'entry' ? [...prev.slice(0, -1), { kind: 'entry', id: node.entry.id }] : [...prev, { kind: 'entry', id: node.entry.id }]));
+    else return;
+    posRef.current.clear();
+    setView({ scale: 1 });
+    setSimNonce((n) => n + 1);
+  };
+  const onNodeDown = (ev, node) => {
+    ev.stopPropagation();
+    dragRef.current = { node, startX: ev.clientX, startY: ev.clientY, moved: false };
+    try { svgRef.current?.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+  };
+  const onMove = (ev) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (Math.abs(ev.clientX - d.startX) + Math.abs(ev.clientY - d.startY) > 4) d.moved = true;
+    const p = posRef.current.get(d.node.id);
+    if (!p) return;
+    const w = toWorld(ev);
+    p.x = w.x; p.y = w.y; p.vx = 0; p.vy = 0;
+    setTick((t) => t + 1);
+  };
+  const onUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d) return;
+    if (!d.moved) drill(d.node);
+  };
+  const stepLabel = (step) => {
+    if (step.kind === 'root') return '全部';
+    if (step.kind === 'scope') return step.scope;
+    if (step.kind === 'layer') return layerLabel(step.layer);
+    const e = entryById.get(step.id);
+    return e ? e.title : step.id;
+  };
+  const short = (s) => (typeof s === 'string' && s.length > 18 ? s.slice(0, 17) + '…' : (s ?? ''));
+
   if (state.loading && state.entries.length === 0) return html`<${Loading} />`;
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
+  if (accepted.length === 0) return html`<${Empty} icon="🧭" text="还没有已入库条目，关系图无从展开。" />`;
 
-  const accepted = state.entries.filter((e) => e.status === 'accepted');
-  const deprecated = state.entries.filter((e) => e.status === 'deprecated').length;
-  const countLayer = (l) => accepted.filter((e) => layerOf(e) === l).length;
-  const layers = { L1: countLayer('L1'), L2: countLayer('L2'), L3: countLayer('L3') };
-  const groups = new Map();
-  for (const e of accepted) {
-    const label = scopeLabel(e.scope);
-    const g = groups.get(label) ?? { label, total: 0, L1: 0, L2: 0, L3: 0 };
-    g.total += 1;
-    g[layerOf(e)] += 1;
-    groups.set(label, g);
-  }
-  const query = q.trim().toLowerCase();
-  const allRows = [...groups.values()].sort((a, b) => b.total - a.total);
-  const rows = query === '' ? allRows : allRows.filter((g) => g.label.toLowerCase().includes(query));
-  const queues = state.queues ?? {};
-  const pct = (n, total) => (total === 0 ? 0 : Math.round((n / total) * 100));
+  const focusEntry = current.kind === 'entry' ? (entryById.get(current.id) ?? state.entries.find((e) => e.id === current.id)) : null;
+  const edgeColor = { contain: '#3a4763', derived: '#3fb950', scenario: '#4d7cff', supersedes: '#d29922', reference: '#8b95ad' };
+  const nodeColor = (n) => n.kind === 'root' ? '#4d7cff' : n.kind === 'scope' ? '#7aa2ff' : n.kind === 'layer' ? ({ L1: '#4d7cff', L2: '#3fb950', L3: '#d29922' }[n.layer] ?? '#8b95ad') : ({ L1: '#4d7cff', L2: '#3fb950', L3: '#d29922' }[n.layer] ?? '#4d7cff');
+  const visible = (n) => query === '' || n.kind === 'root' || n.kind === 'scope' || n.kind === 'layer' || (n.entry ? matchEntry(n.entry) : false);
 
   return html`
     <div>
       <div className="statline">
         <span>已入库 <b>${accepted.length}</b></span>
-        <span>L1 <b>${layers.L1}</b></span>
-        <span>L2 场景 <b>${layers.L2}</b></span>
-        <span>L3 核心 <b>${layers.L3}</b></span>
-        <span>回收站 <b>${deprecated}</b></span>
-        <span>待审 <b>${(queues.inbox ?? 0) + (queues.distill ?? 0) + (queues.deferred ?? 0)}</b></span>
+        <span>作用域 <b>${new Set(accepted.map((e) => scopeLabel(e.scope))).size}</b></span>
+        <span>当前视图节点 <b>${graph.nodes.length}</b></span>
+        <span>边 <b>${graph.edges.length}</b></span>
+        ${query !== '' ? html`<span>匹配 <b>${matched.length}</b></span>` : null}
       </div>
-
-      <div className="tierhead">作用域拓扑（已入库条目）</div>
-      <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
-        placeholder="搜索作用域（全局 / 领域 / 项目 / 私有）…"
-        style=${{ width: '100%', margin: '8px 0', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
-      ${allRows.length === 0 ? html`<${Empty} icon="🧭" text="还没有已入库条目。" />` : rows.length === 0 ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的作用域。'} />` : rows.map((g) => html`
-        <div className="card" key=${g.label}>
-          <div className="head">
-            <div className="body">
-              <h3>${g.label}</h3>
-              <div className="meta">
-                <span className="pill">共 ${g.total}</span>
-                <span className="pill">L1 ${g.L1}</span>
-                <span className="pill domain">L2 ${g.L2}</span>
-                <span className="pill type">L3 ${g.L3}</span>
-              </div>
-              <div style=${{ display: 'flex', height: 8, borderRadius: 999, overflow: 'hidden', marginTop: 10, background: 'rgba(127,127,127,.18)' }}>
-                <div style=${{ width: pct(g.L1, g.total) + '%', background: '#4d7cff' }}></div>
-                <div style=${{ width: pct(g.L2, g.total) + '%', background: '#3fb950' }}></div>
-                <div style=${{ width: pct(g.L3, g.total) + '%', background: '#d29922' }}></div>
-              </div>
-            </div>
-          </div>
-        </div>`)}
-
-      <div className="tierhead">分层说明</div>
-      <div className="card">
-        <div className="head">
-          <div className="body">
-            <div className="summary">
-              L1 原子事实；L2 场景=多条 L1 归纳出的流程/上下文；L3 核心=跨场景的原则/模板。
-              面板「场景 / 核心」提交的提案、以及 memory_propose 带 layer=L2/L3 的提案，批准后会保留层级；
-              蒸馏产出请在提案里带 layer 参数，否则默认按 L1 归档。
-            </div>
-          </div>
-        </div>
+      <div className="batchbar" style=${{ flexWrap: 'wrap' }}>
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+          placeholder="搜索节点（id / 标题 / 摘要 / 作用域），匹配项高亮…"
+          style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+        <button className="ghost" onClick=${() => { posRef.current.clear(); setSimNonce((n) => n + 1); }}>重新布局</button>
+        <button className="ghost" onClick=${() => setView((v) => ({ scale: Math.min(2.5, v.scale * 1.2) }))}>放大</button>
+        <button className="ghost" onClick=${() => setView((v) => ({ scale: Math.max(0.5, v.scale / 1.2) }))}>缩小</button>
+        <button className="ghost" onClick=${() => setView({ scale: 1 })}>重置视图</button>
       </div>
+      <div className="row" style=${{ flexWrap: 'wrap', margin: '6px 0 10px' }}>
+        <button className="ghost" onClick=${() => { if (path.length === 1) return; setPath((prev) => prev.slice(0, -1)); posRef.current.clear(); setSimNonce((n) => n + 1); }} disabled=${path.length === 1}>← 返回</button>
+        ${path.map((step, i) => html`
+          <button key=${i} className=${i === path.length - 1 ? 'primary' : 'ghost'}
+            onClick=${() => { setPath((prev) => prev.slice(0, i + 1)); posRef.current.clear(); setSimNonce((n) => n + 1); }}>
+            ${short(stepLabel(step))}
+          </button>`)}
+      </div>
+      <svg ref=${svgRef} viewBox="0 0 860 620" style=${{ width: '100%', height: 'min(640px, 66vh)', background: 'radial-gradient(circle at 50% 45%, rgba(77,124,255,.08), transparent 60%), var(--bg-soft)', border: '1px solid var(--border)', borderRadius: 12, touchAction: 'none' }}
+        onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onUp}>
+        <g transform=${'translate(430 310) scale(' + view.scale + ') translate(-430 -310)'}>
+          ${graph.edges.map((e, i) => {
+            const a = posRef.current.get(e.a), b = posRef.current.get(e.b);
+            if (!a || !b) return null;
+            return html`<line key=${'e' + i} x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}
+              stroke=${edgeColor[e.type] ?? '#3a4763'} strokeWidth=${e.type === 'contain' ? 1 : 1.6}
+              strokeDasharray=${e.type === 'contain' ? '0' : '5 4'} opacity=${e.type === 'contain' ? 0.55 : 0.8} />`;
+          })}
+          ${graph.nodes.map((n) => {
+            const p = posRef.current.get(n.id);
+            if (!p) return null;
+            const dim = !visible(n);
+            return html`
+              <g key=${n.id} transform=${'translate(' + p.x + ' ' + p.y + ')'} style=${{ cursor: 'pointer', opacity: dim ? 0.22 : 1 }}
+                onPointerDown=${(ev) => onNodeDown(ev, n)}>
+                <title>${n.entry ? (n.entry.id + ' · ' + n.entry.title) : n.label}</title>
+                <circle r=${n.r ?? 12} fill=${nodeColor(n)} fillOpacity=${n.kind === 'entry' ? 0.85 : 0.95} stroke=${dim ? '#3a4763' : '#0b0e14'} strokeWidth=${2} />
+                ${n.kind === 'entry' ? null : html`<text y=${(n.r ?? 12) + 14} textAnchor="middle" style=${{ fontSize: 11, fill: 'var(--text-dim)', userSelect: 'none' }}>${short(n.label)}${n.count !== undefined ? ' · ' + n.count : ''}</text>`}
+              </g>`;
+          })}
+        </g>
+      </svg>
+      <div className="hint">点击节点下钻（作用域 → L1/L2/L3 → 条目 → 关系），拖拽节点可调整布局；虚线为 derived_from / scenario_refs / supersedes 关系。</div>
+      ${focusEntry ? html`
+        <div className="card" style=${{ marginTop: 12 }}>
+          <h3>${focusEntry.title} <span className="pill layer">${layerLabel(layerOf(focusEntry))}</span></h3>
+          <div className="meta">
+            <span className="pill">${focusEntry.id}</span>
+            <span className="pill">${scopeLabel(focusEntry.scope)}</span>
+            <span className="pill type">${typeLabel(focusEntry.type)}</span>
+          </div>
+          ${focusEntry.summary ? html`<div className="summary">${focusEntry.summary}</div>` : null}
+          <div className="evidence" style=${{ display: 'block' }}>
+            <div><b>被蒸馏来源</b>：${(focusEntry.derivedFrom ?? []).length ? focusEntry.derivedFrom.join(' ') : '（无）'}</div>
+            <div><b>场景关联原子</b>：${(focusEntry.scenarioRefs ?? []).length ? focusEntry.scenarioRefs.join(' ') : '（无）'}</div>
+            <div><b>取代</b>：${focusEntry.supersedes ?? '（无）'}</div>
+          </div>
+        </div>` : null}
     </div>`;
 }
 
@@ -2697,6 +2902,5 @@ ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
 </script>
 </body>
 </html>
-
 
 

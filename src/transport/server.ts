@@ -770,6 +770,15 @@ export function handleApi(state: ApiState, method: string, path: string, body?: 
           tags: e.frontmatter.tags,
           layer: memoryLayer(e.frontmatter),
           layerRole: memoryRole(e.frontmatter),
+          // Relationship edges for the topology graph: a distilled entry points
+          // at its absorbed sources, an L2 scenario at its atoms, and a revised
+          // entry at the version it supersedes.
+          derivedFrom: idList(e.frontmatter.extra['derived_from']),
+          scenarioRefs: idList(e.frontmatter.extra['scenario_refs']),
+          supersedes: (() => {
+            const raw = e.frontmatter.extra['supersedes']
+            return typeof raw === 'string' && raw.trim() !== '' ? raw.trim().split(/\s+/)[0] : null
+          })(),
           created: e.frontmatter.created,
           updated: e.frontmatter.updated,
           path: e.path,

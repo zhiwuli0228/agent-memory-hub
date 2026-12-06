@@ -287,7 +287,7 @@ describe('panel API', () => {
     // Review UX: a dedicated recycle bin (distilled sources auto-retire into it),
     // a scope×layer topology overview, and quick search on the deferred queue.
     expect(PANEL_HTML).toContain('回收站')
-    expect(PANEL_HTML).toContain('作用域拓扑')
+    expect(PANEL_HTML).toContain('重新布局')
     expect(PANEL_HTML).toContain('搜索 id / 标题 / 摘要 / 证据 / 待确认原因')
     // Every data view has a search box scoped to its own list.
     expect(PANEL_HTML).toContain('搜索场景 id')
@@ -295,7 +295,7 @@ describe('panel API', () => {
     expect(PANEL_HTML).toContain('搜索运行 id')
     expect(PANEL_HTML).toContain('搜索 id / 标题 / 摘要 / 类型 / 来源')
     expect(PANEL_HTML).toContain('搜索账本')
-    expect(PANEL_HTML).toContain('搜索作用域')
+    expect(PANEL_HTML).toContain('搜索节点')
   })
 
   it('panel exposes the two-level menu — level 1 tabs, level 2 status filters (no domain concept)', () => {
