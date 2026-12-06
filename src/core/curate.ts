@@ -37,15 +37,27 @@ export interface CurateRow {
   suggestedAction: string
 }
 
+export interface EntryMergeGroup {
+  /** Accepted entries that should be merged into one compact entry. */
+  ids: string[]
+  titles: string[]
+  type: string
+  /** Average pairwise Jaccard similarity inside the group (0..1). */
+  similarity: number
+}
+
 export interface CurateReport {
   generatedAt: string
   duplicateThreshold: number
   mergeThreshold: number
+  entryMergeThreshold: number
   agingDays: number
   proposalsAnalyzed: number
   entriesAnalyzed: number
   duplicates: CurateRow[]
   merges: CurateRow[]
+  /** Entry↔entry clusters: the "distill these into one" worklist. */
+  entryMerges: EntryMergeGroup[]
   aging: CurateRow[]
   fresh: CurateRow[]
 }
@@ -53,6 +65,8 @@ export interface CurateReport {
 export interface CurateOptions {
   duplicateThreshold?: number
   mergeThreshold?: number
+  /** Entry↔entry clustering threshold for the distill merge worklist. Default 0.15. */
+  entryMergeThreshold?: number
   /** Entries whose `updated`/`created` is older than this many days become aging review candidates. Default 90. */
   agingDays?: number
   /** Entries expiring within this many days become aging review candidates. Default 30. */
@@ -101,6 +115,96 @@ export function analyzeCurate(root: string, options: CurateOptions = {}): Curate
   const proposals = listProposals(root).filter((proposal) => !isProposalDeferred(proposal))
   const entries = listEntries(root).filter((e) => !e.softRemoved)
   const entryTokenCache = entries.map((e) => ({ entry: e, tokens: entryTokens(e) }))
+  const entryMergeThreshold = options.entryMergeThreshold ?? 0.15
+
+  // ── Pass 0: entry↔entry clusters — the "merge similar stored knowledge"
+  // worklist. Same type + Jaccard >= threshold, and either a strong lexical
+  // match or at least two shared tags (pure Jaccard is noisy for CJK bigrams).
+  // Union-find keeps transitive groups together; the distill model turns each
+  // group into ONE compact proposal with distilledFrom=[all ids], so approval
+  // retires the sources into the recycle bin instead of growing the corpus.
+  // Complete-linkage greedy clustering: pairs only join when they clear the
+  // threshold against EVERY existing member. Connected components alone chain
+  // unrelated entries together (a≈b≈c but a≉c), which is worse than no merge.
+  const rowById = new Map(entryTokenCache.map((row) => [row.entry.frontmatter.id, row]))
+  const pairSim = (aId: string, bId: string): number => {
+    const a = rowById.get(aId)
+    const b = rowById.get(bId)
+    return a === undefined || b === undefined ? 0 : jaccard(a.tokens, b.tokens)
+  }
+  const candidatePairs: Array<{ a: string; b: string; sim: number }> = []
+  for (let i = 0; i < entryTokenCache.length; i += 1) {
+    const a = entryTokenCache[i]
+    if (a === undefined) continue
+    for (let j = i + 1; j < entryTokenCache.length; j += 1) {
+      const b = entryTokenCache[j]
+      if (b === undefined) continue
+      if (a.entry.frontmatter.type !== b.entry.frontmatter.type) continue
+      const sim = jaccard(a.tokens, b.tokens)
+      if (sim < entryMergeThreshold) continue
+      const tagsA = new Set(a.entry.frontmatter.tags ?? [])
+      const sharedTags = (b.entry.frontmatter.tags ?? []).filter((t) => tagsA.has(t)).length
+      if (sim >= 0.3 || sharedTags >= 2) candidatePairs.push({ a: a.entry.frontmatter.id, b: b.entry.frontmatter.id, sim })
+    }
+  }
+  candidatePairs.sort((x, y) => y.sim - x.sim)
+  const clusters: Array<typeof entryTokenCache> = []
+  const clusterOf = new Map<string, number>()
+  const MAX_GROUP = 4
+  for (const pair of candidatePairs) {
+    const ia = clusterOf.get(pair.a)
+    const ib = clusterOf.get(pair.b)
+    if (ia === undefined && ib === undefined) {
+      const index = clusters.length
+      clusters.push([rowById.get(pair.a)!, rowById.get(pair.b)!])
+      clusterOf.set(pair.a, index)
+      clusterOf.set(pair.b, index)
+    } else if (ia !== undefined && ib === undefined) {
+      const cluster = clusters[ia]!
+      if (cluster.length >= MAX_GROUP) continue
+      if (cluster.every((row) => pairSim(row.entry.frontmatter.id, pair.b) >= entryMergeThreshold)) {
+        cluster.push(rowById.get(pair.b)!)
+        clusterOf.set(pair.b, ia)
+      }
+    } else if (ib !== undefined && ia === undefined) {
+      const cluster = clusters[ib]!
+      if (cluster.length >= MAX_GROUP) continue
+      if (cluster.every((row) => pairSim(row.entry.frontmatter.id, pair.a) >= entryMergeThreshold)) {
+        cluster.push(rowById.get(pair.a)!)
+        clusterOf.set(pair.a, ib)
+      }
+    } else if (ia !== ib) {
+      const left = clusters[ia!]!
+      const right = clusters[ib!]!
+      if (left.length + right.length > MAX_GROUP) continue
+      if (left.every((x) => right.every((y) => pairSim(x.entry.frontmatter.id, y.entry.frontmatter.id) >= entryMergeThreshold))) {
+        for (const row of right) {
+          left.push(row)
+          clusterOf.set(row.entry.frontmatter.id, ia!)
+        }
+        clusters[ib!] = []
+      }
+    }
+  }
+  const entryMerges: EntryMergeGroup[] = []
+  for (const group of clusters) {
+    if (group.length < 2) continue
+    let pairSum = 0
+    let pairCount = 0
+    for (let i = 0; i < group.length; i += 1) {
+      for (let j = i + 1; j < group.length; j += 1) {
+        pairSum += jaccard(group[i]!.tokens, group[j]!.tokens)
+        pairCount += 1
+      }
+    }
+    entryMerges.push({
+      ids: group.map((r) => r.entry.frontmatter.id),
+      titles: group.map((r) => r.entry.frontmatter.title),
+      type: group[0]!.entry.frontmatter.type,
+      similarity: Math.round((pairSum / Math.max(1, pairCount)) * 1000) / 1000,
+    })
+  }  entryMerges.sort((a, b) => b.similarity - a.similarity || b.ids.length - a.ids.length)
+  entryMerges.splice(50)
 
   const duplicates: CurateRow[] = []
   const merges: CurateRow[] = []
@@ -241,11 +345,13 @@ export function analyzeCurate(root: string, options: CurateOptions = {}): Curate
     generatedAt: nowIso(),
     duplicateThreshold,
     mergeThreshold,
+    entryMergeThreshold,
     agingDays,
     proposalsAnalyzed: proposals.length,
     entriesAnalyzed: entries.length,
     duplicates,
     merges,
+    entryMerges,
     aging,
     fresh,
   }

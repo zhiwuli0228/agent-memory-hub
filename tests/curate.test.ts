@@ -42,6 +42,22 @@ describe('analyzeCurate', () => {
     expect(report.fresh).toHaveLength(0)
   })
 
+  it('clusters similar accepted entries into an entry merge worklist', () => {
+    const root = mkdtempSync(join(tmpdir(), 'amh-cur3-'))
+    const h = setup(root)
+    const a = commitKnowledge(root, {
+      type: 'knowledge', title: 'engines.dsh 兼容区间：0.2.x 预发布写法', summary: 'engines.dsh 用双区间覆盖 0.2.x 预发布版本', scope: { level: 'global' }, tags: ['engines', 'compat'], body: 'engines.dsh semver range 0.2 prerelease dual range', actor: 'test',
+    }, h)
+    const b = commitKnowledge(root, {
+      type: 'knowledge', title: 'engines.dsh 预发布元组与双区间', summary: 'engines.dsh 双区间覆盖 0.2.x 预发布元组', scope: { level: 'global' }, tags: ['engines', 'compat'], body: 'engines.dsh semver prerelease tuple dual range', actor: 'test',
+    }, h)
+    const report = analyzeCurate(root)
+    const group = report.entryMerges.find((g) => g.ids.includes(a.id) && g.ids.includes(b.id))
+    expect(group).toBeDefined()
+    expect(group?.type).toBe('knowledge')
+    expect(group?.similarity).toBeGreaterThan(0)
+  })
+
   it('flags same-type partial overlap as merge, and proposal twins as merge', () => {
     const root = mkdtempSync(join(tmpdir(), 'amh-cur2-'))
     const h = setup(root)

@@ -1422,12 +1422,18 @@ function DistillPane() {
                 <span>已入库 <b>${curate.entriesAnalyzed ?? 0}</b></span>
                 <span>重复 <b>${curate.counts?.duplicates ?? 0}</b></span>
                 <span>可合并 <b>${curate.counts?.merges ?? 0}</b></span>
+                <span>相似知识组 <b>${curate.counts?.entryMerges ?? 0}</b></span>
                 <span>老化 <b>${curate.counts?.aging ?? 0}</b></span>
                 <span>全新 <b>${curate.counts?.fresh ?? 0}</b></span>
               </div>
               ${[...(curate.rows?.duplicates ?? []), ...(curate.rows?.merges ?? [])].slice(0, 8).map((row) => html`
                 <div className="summary" key=${(row.proposalId ?? '') + ':' + (row.knowledgeId ?? '')}>
                   [${row.kind}] ${row.title} · ${Math.round((row.similarity ?? 0) * 100)}% · ${row.suggestedAction}
+                </div>`)}
+              ${(curate.entryMerges ?? []).length > 0 ? html`<div className="hint">已入库相似组（蒸馏时应合并为一条精炼稿，批准后来源自动进回收站）：</div>` : null}
+              ${(curate.entryMerges ?? []).slice(0, 6).map((g) => html`
+                <div className="summary" key=${(g.ids ?? []).join('+')}>
+                  合并候选 ${(g.ids ?? []).join(' + ')} · ${Math.round((g.similarity ?? 0) * 100)}% · ${(g.titles ?? []).join(' / ')}
                 </div>`)}
               ${curate.counts?.aging ? html`<div className="hint">另有 ${curate.counts.aging} 条老化/冲突候选，在蒸馏审核时逐条决定 deprecate / supersedes。</div>` : null}
             </div>`)

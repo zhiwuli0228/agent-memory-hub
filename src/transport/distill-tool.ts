@@ -119,7 +119,7 @@ export function runDistillAction(root: string, args: Record<string, unknown>): u
       `maxCandidates=${config.batch.maxCandidates}`,
       `minEvidenceRefs=${config.thresholds.minEvidenceRefs}`,
     ].filter((s) => s !== '').join('; ')
-    return buildExtractionMaterial(root, typeof args['since'] === 'string' ? args['since'] : undefined, {
+    const material = buildExtractionMaterial(root, typeof args['since'] === 'string' ? args['since'] : undefined, {
       maxHours: config.window.maxHours,
       maxEvents: config.window.maxEvents,
       instructionExtra: extra,
@@ -133,6 +133,15 @@ export function runDistillAction(root: string, args: Record<string, unknown>): u
         createdAt: repair.createdAt,
       })),
     })
+    // Surface the entry↔entry merge worklist together with the material, so a
+    // distillation model can merge similar stored knowledge without a second
+    // call. Approval of a merged proposal retires every distilledFrom source.
+    const curate = analyzeCurate(root, {
+      duplicateThreshold: config.thresholds.duplicateSimilarity,
+      mergeThreshold: config.thresholds.mergeSimilarity,
+      agingDays: config.thresholds.agingDays,
+    })
+    return { ...material, entryMergeGroups: curate.entryMerges.slice(0, 50) }
   }
   if (action === 'curate') {
     const config = readDistillConfig(root)
@@ -149,9 +158,12 @@ export function runDistillAction(root: string, args: Record<string, unknown>): u
       counts: {
         duplicates: report.duplicates.length,
         merges: report.merges.length,
+        entryMerges: report.entryMerges.length,
         aging: report.aging.length,
         fresh: report.fresh.length,
       },
+      entryMergeThreshold: report.entryMergeThreshold,
+      entryMerges: report.entryMerges.slice(0, 50),
       rows: {
         duplicates: report.duplicates.slice(0, 50),
         merges: report.merges.slice(0, 50),
