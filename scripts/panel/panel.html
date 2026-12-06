@@ -1005,6 +1005,7 @@ function AuditPane() {
   const [err, setErr] = useState(null);
   const [ledger, setLedger] = useState(null);   // { records, total }
   const [journal, setJournal] = useState(null); // { entries }
+  const [q, setQ] = useState('');
 
   const loadLedger = async () => {
     setLoading(true); setErr(null);
@@ -1019,16 +1020,23 @@ function AuditPane() {
     setJournal(r.data); setLoading(false);
   };
 
+  const query = q.trim().toLowerCase();
+  const match = (row) => query === '' || JSON.stringify(row).toLowerCase().includes(query);
+  const ledgerView = ledger ? { ...ledger, records: ledger.records.filter(match) } : null;
+  const journalView = journal ? { ...journal, entries: journal.entries.filter(match) } : null;
   return html`
     <div>
       <div className="toolbar">
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+          placeholder="搜索账本 / 情景日志（id、动作、标题…）"
+          style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
         <button onClick=${loadLedger}>刷新账本</button>
         <button onClick=${loadJournal}>刷新情景日志</button>
       </div>
       ${loading ? html`<${Loading} />` : err ? html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${() => { loadLedger(); loadJournal(); }} />` : html`
         <div>
-          ${ledger ? html`<div className="card"><h3>账本事件（最近 ${ledger.records.length} / 共 ${ledger.total ?? 0}）</h3><pre>${JSON.stringify(ledger.records, null, 2)}</pre></div>` : null}
-          ${journal ? html`<div className="card"><h3>情景日志（最近 ${journal.entries.length}）</h3><pre>${JSON.stringify(journal.entries, null, 2)}</pre></div>` : null}
+          ${ledgerView ? html`<div className="card"><h3>账本事件（匹配 ${ledgerView.records.length} / 最近 ${ledger.records.length} / 共 ${ledger.total ?? 0}）</h3><pre>${JSON.stringify(ledgerView.records, null, 2)}</pre></div>` : null}
+          ${journalView ? html`<div className="card"><h3>情景日志（匹配 ${journalView.entries.length} / 最近 ${journal.entries.length}）</h3><pre>${JSON.stringify(journalView.entries, null, 2)}</pre></div>` : null}
           ${!ledger && !journal ? html`<${Empty} icon="🕒" text="点击上方按钮加载账本与情景日志" />` : null}
         </div>`}
     </div>`;
@@ -1062,6 +1070,7 @@ function DistillPane() {
   const [saving, setSaving] = useState(false);
   const [trial, setTrial] = useState(null);
   const [curate, setCurate] = useState(null);
+  const [runQ, setRunQ] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1142,6 +1151,10 @@ function DistillPane() {
   const d = state.data;
   const cfg = draft ?? d.config;
   const runs = d.runs ?? [];
+  const runQuery = runQ.trim().toLowerCase();
+  const visibleRuns = runQuery === ''
+    ? runs
+    : runs.filter((r) => [r.id, r.trigger, r.status, r.error].filter((v) => typeof v === 'string').join(' ').toLowerCase().includes(runQuery));
   const effortOptions = (() => {
     const hit = models.find((m) => m.provider === cfg.model?.provider && m.model === cfg.model?.model);
     return hit?.reasoningEfforts ?? [];
@@ -1345,10 +1358,13 @@ function DistillPane() {
       </div>
 
       <div className="card">
-        <h3>运行历史（最近 ${runs.length}）</h3>
-        ${runs.length === 0 ? html`<div className="hint">还没有运行记录。定时触发后会在这里看到每一批的身份、窗口与产出。</div>` : html`
+        <h3>运行历史（匹配 ${visibleRuns.length} / 最近 ${runs.length}）</h3>
+        <input type="search" value=${runQ} onChange=${(e) => setRunQ(e.target.value)}
+          placeholder="搜索运行 id / 触发方式 / 状态 / 错误…"
+          style=${{ width: '100%', margin: '8px 0', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+        ${runs.length === 0 ? html`<div className="hint">还没有运行记录。定时触发后会在这里看到每一批的身份、窗口与产出。</div>` : visibleRuns.length === 0 ? html`<div className="hint">没有匹配「${runQ.trim()}」的运行记录。</div>` : html`
           <div className="runlist">
-            ${runs.map((r) => html`
+            ${visibleRuns.map((r) => html`
               <div className="runrow" key=${r.id}>
                 <span className="runid">${r.id}</span>
                 <span className=${'runstatus s-' + r.status}>${STATUS_TEXT[r.status] ?? r.status}</span>
@@ -1380,6 +1396,7 @@ function DistillReviewPane({ navCount, active }) {
   const [retireSources, setRetireSources] = useState(true);
   const [repairFor, setRepairFor] = useState(null);
   const [repairFeedback, setRepairFeedback] = useState('');
+  const [q, setQ] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -1475,14 +1492,24 @@ function DistillReviewPane({ navCount, active }) {
     return html`<${Empty} icon="🧪" text="蒸馏审核队列是空的。定时萃取产出的提案会出现在这里，与日常收件箱分开。" />`;
   }
 
-  const allIds = state.batches.flatMap((b) => b.items.map((i) => i.id));
-  const highRisk = state.batches.flatMap((b) => b.items.filter((i) => RISK_TYPES.has(i.type)).map((i) => i.id));
+  const query = q.trim().toLowerCase();
+  const matchItem = (it) => query === '' || [
+    it.id, it.title, it.summary, it.type, it.sourceRefs, it.supersedes,
+    ...(it.derivedFrom ?? []).map((s) => s.id + ' ' + s.title),
+  ].filter((v) => typeof v === 'string').join('\n').toLowerCase().includes(query);
+  const visibleBatches = query === ''
+    ? state.batches
+    : state.batches.map((b) => ({ ...b, items: b.items.filter(matchItem) })).filter((b) => b.items.length > 0);
+  const visibleTotal = visibleBatches.reduce((n, b) => n + b.items.length, 0);
+  const allIds = visibleBatches.flatMap((b) => b.items.map((i) => i.id));
+  const highRisk = visibleBatches.flatMap((b) => b.items.filter((i) => RISK_TYPES.has(i.type)).map((i) => i.id));
 
   return html`
     <div>
       <div className="statline">
         <span>待审 <b>${state.total}</b></span>
         <span>批次 <b>${state.batches.length}</b></span>
+        <span>匹配 <b>${visibleTotal}</b></span>
         <span>已选 <b>${selected.size}</b></span>
         <span>高风险 <b>${highRisk.length}</b></span>
       </div>
@@ -1492,6 +1519,9 @@ function DistillReviewPane({ navCount, active }) {
         <div className="summary">调研阈值：队列超过 50 条时审核质量明显下降。建议先在「蒸馏」页把频率调低或窗口调小，而不是硬审完。</div></div>` : null}
 
       <div className="batchbar">
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+          placeholder="搜索 id / 标题 / 摘要 / 类型 / 来源…"
+          style=${{ flex: 1, minWidth: 220, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
         <span className="selinfo">已选 <b>${selected.size}</b> 条${selected.size > 0 && [...selected].some((id) => highRisk.includes(id)) ? ' · 含高风险项，请逐条确认' : ''}</span>
         <label style=${{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-dim)', cursor: 'pointer' }}>
           <input type="checkbox" checked=${retireSources} onChange=${(e) => setRetireSources(e.target.checked)} />
@@ -1505,11 +1535,12 @@ function DistillReviewPane({ navCount, active }) {
         <button className="ghost" onClick=${() => setSelected(new Set())} disabled=${selected.size === 0}>清除选择</button>
       </div>
 
-      ${state.batches.map((batch) => {
+      ${visibleBatches.length === 0 ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的蒸馏批次/条目。'} />` : null}
+      ${visibleBatches.map((batch) => {
         const items = batch.items;
         const risk = items.filter((i) => RISK_TYPES.has(i.type));
         const safe = items.filter((i) => !RISK_TYPES.has(i.type));
-        const isOpen = expanded.has(batch.runId);
+        const isOpen = query !== '' ? true : expanded.has(batch.runId);
         const run = batch.run;
         return html`
           <div className="batchcard" key=${batch.runId}>
@@ -1689,7 +1720,7 @@ function DeferredPane({ navCount, active }) {
         <span>说明 <b>参考材料，不进入检索/核心知识</b></span>
       </div>
       <div className="batchbar">
-        <input type="search" value=${q} onInput=${(e) => setQ(e.target.value)}
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
           placeholder="搜索 id / 标题 / 摘要 / 证据 / 待确认原因…"
           style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
         <label style=${{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-dim)', cursor: 'pointer' }}>
@@ -1826,6 +1857,7 @@ function TrashPane({ navCount, active }) {
 // ---- 拓扑：一眼看清 L1/L2/L3 × 作用域分布（只读总览）------------------------
 function TopologyPane({ active }) {
   const [state, setState] = useState({ loading: true, err: null, entries: [], queues: {} });
+  const [q, setQ] = useState('');
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
@@ -1851,7 +1883,9 @@ function TopologyPane({ active }) {
     g[layerOf(e)] += 1;
     groups.set(label, g);
   }
-  const rows = [...groups.values()].sort((a, b) => b.total - a.total);
+  const query = q.trim().toLowerCase();
+  const allRows = [...groups.values()].sort((a, b) => b.total - a.total);
+  const rows = query === '' ? allRows : allRows.filter((g) => g.label.toLowerCase().includes(query));
   const queues = state.queues ?? {};
   const pct = (n, total) => (total === 0 ? 0 : Math.round((n / total) * 100));
 
@@ -1867,7 +1901,10 @@ function TopologyPane({ active }) {
       </div>
 
       <div className="tierhead">作用域拓扑（已入库条目）</div>
-      ${rows.length === 0 ? html`<${Empty} icon="🧭" text="还没有已入库条目。" />` : rows.map((g) => html`
+      <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+        placeholder="搜索作用域（全局 / 领域 / 项目 / 私有）…"
+        style=${{ width: '100%', margin: '8px 0', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+      ${allRows.length === 0 ? html`<${Empty} icon="🧭" text="还没有已入库条目。" />` : rows.length === 0 ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的作用域。'} />` : rows.map((g) => html`
         <div className="card" key=${g.label}>
           <div className="head">
             <div className="body">
@@ -1922,6 +1959,8 @@ function SettingsPane({ active }) {
   const [busyTencent, setBusyTencent] = useState(false);
   const [pushSel, setPushSel] = useState({ private: true, team: true });
   const [tencentLogList, setTencentLogList] = useState([]);
+  const [remoteQ, setRemoteQ] = useState('');
+  const [tcLogQ, setTcLogQ] = useState('');
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -2102,6 +2141,11 @@ function SettingsPane({ active }) {
   if (state.err) return html`<${ErrorCard} title=${state.err.title} detail=${state.err.detail} onRetry=${load} />`;
   const info = state.info ?? {};
   const fed = federation ?? {};
+  const remoteQuery = remoteQ.trim().toLowerCase();
+  const remoteRows = (remoteData.remotes ?? []).filter((r) => remoteQuery === '' || [r.name, r.url, r.role, r.group, r.accountMasked]
+    .filter((v) => typeof v === 'string').join(' ').toLowerCase().includes(remoteQuery));
+  const tcLogQuery = tcLogQ.trim().toLowerCase();
+  const tcLogRows = (tencentLogList ?? []).filter((r) => tcLogQuery === '' || JSON.stringify(r).toLowerCase().includes(tcLogQuery));
   const central = fed.central ?? {};
   const personal = fed.personal ?? {};
   const tiers = [
@@ -2206,9 +2250,12 @@ function SettingsPane({ active }) {
           <input type="text" value=${groupName} placeholder="新组名" onChange=${(e) => setGroupName(e.target.value)} style=${{ width: 120 }} />
           <button onClick=${addRemoteGroup}>加组</button>
         </div>
-        ${(remoteData.remotes ?? []).length === 0 ? html`<div className="hint">还没有保存任何远程仓库。</div>` : html`
+        <input type="search" value=${remoteQ} onChange=${(e) => setRemoteQ(e.target.value)}
+          placeholder="搜索远程仓库名称 / 地址 / 角色 / 组…"
+          style=${{ width: '100%', margin: '8px 0', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+        ${(remoteData.remotes ?? []).length === 0 ? html`<div className="hint">还没有保存任何远程仓库。</div>` : remoteRows.length === 0 ? html`<div className="hint">没有匹配「${remoteQ.trim()}」的远程仓库。</div>` : html`
           <div className="fed-grid">
-            ${remoteData.remotes.map((r) => html`
+            ${remoteRows.map((r) => html`
               <div className="fed-tier" key=${r.id}>
                 <div className="fed-head">
                   <strong>${r.name}</strong>
@@ -2298,9 +2345,12 @@ function SettingsPane({ active }) {
             <b>推送/同步记录</b>
             <button className="mini" onClick=${loadTencentLog} disabled=${busyTencent}>刷新</button>
           </div>
-          ${(tencentLogList ?? []).length === 0 ? html`<div className="hint">还没有推送记录。手动推送/实时推送/拉取都会记一条（时间、模式、范围、条数、成败）。</div>` : html`
-            <div className="hint">最近 ${tencentLogList.length} 条（新→旧）</div>
-            ${tencentLogList.map((r, i) => html`
+          <input type="search" value=${tcLogQ} onChange=${(e) => setTcLogQ(e.target.value)}
+            placeholder="搜索推送/同步记录（目标、通道、错误…）"
+            style=${{ width: '100%', margin: '6px 0', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+          ${(tencentLogList ?? []).length === 0 ? html`<div className="hint">还没有推送记录。手动推送/实时推送/拉取都会记一条（时间、模式、范围、条数、成败）。</div>` : tcLogRows.length === 0 ? html`<div className="hint">没有匹配「${tcLogQ.trim()}」的记录。</div>` : html`
+            <div className="hint">匹配 ${tcLogRows.length} / 最近 ${tencentLogList.length} 条（新→旧）</div>
+            ${tcLogRows.map((r, i) => html`
               <div className="hint" key=${i} style=${{ fontFamily: 'monospace', fontSize: 12 }}>
                 ${r.at?.slice(0, 19).replace('T', ' ')} · ${r.kind === 'push' ? '推送' : '拉取'} · ${r.mode === 'auto' ? '实时' : '手动'} · ${r.target}
                 ${r.ok ? ' ✓' : ' ✗'}
@@ -2341,6 +2391,7 @@ function ScenarioPane({ active, navCount }) {
   const [binding, setBinding] = useState(false);
   const [picked, setPicked] = useState(new Set());
   const [filter, setFilter] = useState('');
+  const [q, setQ] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
@@ -2382,6 +2433,14 @@ function ScenarioPane({ active, navCount }) {
     await load();
   };
   const visibleAtoms = allEntries.filter((e) => filter === '' || e.title.includes(filter) || e.id.includes(filter));
+  const query = q.trim().toLowerCase();
+  const visibleScenes = query === ''
+    ? scenes
+    : scenes.filter((s) => [s.id, s.title, s.summary, s.scope?.level, s.scope?.workspaceId, s.scope?.domainId]
+        .filter((v) => typeof v === 'string')
+        .join('\n')
+        .toLowerCase()
+        .includes(query));
   const renderDetail = () => selected ? html`
         <div className="card detail" style=${{ marginTop: 12 }}>
           <h3>${selected.frontmatter.title} <span className="pill layer">L2 场景</span></h3>
@@ -2433,12 +2492,15 @@ function ScenarioPane({ active, navCount }) {
   return html`
     <div>
       <div className="toolbar">
-        <span className="hint" style=${{ margin: 0 }}>L2 场景视图：一个场景聚合多条 L1 原子记忆；检索仍走记忆库。</span>
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+          placeholder="搜索场景 id / 标题 / 摘要 / 作用域…"
+          style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+        <span className="hint" style=${{ margin: 0 }}>匹配 ${visibleScenes.length}/${scenes.length}</span>
         <button onClick=${load}>刷新</button>
       </div>
-      ${scenes.length === 0 ? html`<${Empty} icon="🧩" text="还没有 L2 场景。到记忆库勾选多条 L1，点「从选中 L1 组织 L2 场景」。" />` : html`
+      ${scenes.length === 0 ? html`<${Empty} icon="🧩" text="还没有 L2 场景。到记忆库勾选多条 L1，点「从选中 L1 组织 L2 场景」。" />` : visibleScenes.length === 0 ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的场景。'} />` : html`
         <div className="fed-grid">
-          ${scenes.map((s) => html`
+          ${visibleScenes.map((s) => html`
             <div className="card" key=${s.id}>
               <h3>${s.title}</h3>
               <div className="meta">
@@ -2461,6 +2523,7 @@ function CorePane({ active, navCount }) {
   const [cores, setCores] = useState([]);
   const [selected, setSelected] = useState(null);
   const [source, setSource] = useState(null);
+  const [q, setQ] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
@@ -2483,15 +2546,26 @@ function CorePane({ active, navCount }) {
 
   if (loading && cores.length === 0) return html`<${Loading} />`;
   if (err) return html`<${ErrorCard} title=${err.title} detail=${err.detail} onRetry=${load} />`;
+  const query = q.trim().toLowerCase();
+  const visibleCores = query === ''
+    ? cores
+    : cores.filter((c) => [c.id, c.title, c.summary, c.scope?.level, c.scope?.workspaceId, c.scope?.domainId]
+        .filter((v) => typeof v === 'string')
+        .join('\n')
+        .toLowerCase()
+        .includes(query));
   return html`
     <div>
       <div className="toolbar">
-        <span className="hint" style=${{ margin: 0 }}>L3 核心视图：只显示核心原则/模板/稳定决策；L2 场景和 L1 原子仍从各自视图查看。</span>
+        <input type="search" value=${q} onChange=${(e) => setQ(e.target.value)}
+          placeholder="搜索核心 id / 标题 / 摘要 / 作用域…"
+          style=${{ flex: 1, minWidth: 240, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-soft)', color: 'inherit', font: 'inherit', fontSize: 13 }} />
+        <span className="hint" style=${{ margin: 0 }}>匹配 ${visibleCores.length}/${cores.length}</span>
         <button onClick=${load}>刷新</button>
       </div>
-      ${cores.length === 0 ? html`<${Empty} icon="🧠" text="还没有 L3 核心。打开 L2 场景，满足至少 2 个 L2 或 3 条证据后晋升。" />` : html`
+      ${cores.length === 0 ? html`<${Empty} icon="🧠" text="还没有 L3 核心。打开 L2 场景，满足至少 2 个 L2 或 3 条证据后晋升。" />` : visibleCores.length === 0 ? html`<${Empty} icon="🔍" text=${'没有匹配「' + q.trim() + '」的核心记忆。'} />` : html`
         <div className="fed-grid">
-          ${cores.map((c) => html`
+          ${visibleCores.map((c) => html`
             <div className="card" key=${c.id}>
               <h3>${c.title}</h3>
               <div className="meta">
