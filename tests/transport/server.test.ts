@@ -251,6 +251,36 @@ describe('panel API', () => {
     }
   })
 
+  it('approval carries scenario/core content extras, not only the layer', () => {
+    const { state, root } = seededState()
+    const id = createProposal(root, {
+      type: 'knowledge',
+      title: '场景内容保留测试',
+      summary: 's',
+      scope: { level: 'global' },
+      tags: [],
+      body: 'x',
+      sourceRefs: ['n'],
+      extra: {
+        layer: 'L2',
+        layer_role: 'scenario',
+        scenario_trigger: '当部署新环境时',
+        scenario_context: '只有一个 hub 根',
+        scenario_outcome: '先备份再迁移',
+        scenario_refs: 'KNO-000051 KNO-000052',
+      },
+    }, ledgerHelpers()).id
+    const response = handleApi(state, 'POST', `/api/inbox/${id}/approve`, { override: true })
+    expect(response.status).toBe(200)
+    const knowledgeId = (response.body as { results: Array<{ knowledgeId: string }> }).results[0]?.knowledgeId
+    const entry = getEntry(root, knowledgeId)
+    expect(entry.frontmatter.extra['layer']).toBe('L2')
+    expect(entry.frontmatter.extra['scenario_trigger']).toBe('当部署新环境时')
+    expect(entry.frontmatter.extra['scenario_context']).toBe('只有一个 hub 根')
+    expect(entry.frontmatter.extra['scenario_outcome']).toBe('先备份再迁移')
+    expect(entry.frontmatter.extra['scenario_refs']).toBe('KNO-000051 KNO-000052')
+  })
+
   it('reject removes the pending file and ledgers the rejection with a note', () => {
     const { state, root } = seededState()
     const id = propose(root, 'knowledge', '被拒条目')

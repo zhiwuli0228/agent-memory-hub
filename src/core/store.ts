@@ -436,7 +436,24 @@ export function commitProposal(
       : rawRole === 'core'
         ? 'L3'
         : undefined
+  // Proposal-only keys must not leak into the accepted entry; every other
+  // extra (scenario_trigger/context/outcome/refs, core_principle/applies_to,
+  // expires_at, …) is content the reviewer saw in the proposal and must survive
+  // approval. Dropping them left an L2 entry with an empty 场景 detail and made
+  // approved L2 knowledge look like it had lost its classification.
+  const PROPOSAL_ONLY_EXTRAS = new Set([
+    'derived_from', 'distilled_from', 'origin', 'origin_id',
+    'supersedes', 'supersedes_base', 'target', 'expected_version', 'reason',
+    'source_refs', 'layer', 'layer_role',
+  ])
+  const carriedExtras: Record<string, string> = {}
+  for (const [key, value] of Object.entries(proposal.frontmatter.extra)) {
+    if (PROPOSAL_ONLY_EXTRAS.has(key)) continue
+    if (typeof value === 'string') carriedExtras[key] = value
+    else if (typeof value === 'number' || typeof value === 'boolean') carriedExtras[key] = String(value)
+  }
   const commitExtra: Record<string, string> = {
+    ...carriedExtras,
     ...(commitLayer !== undefined ? { layer: commitLayer, layer_role: roleForLayer(commitLayer) } : {}),
     ...(distilledFrom.length > 0 ? { derived_from: distilledFrom.join(' ') } : {}),
     ...(proposalOrigin !== undefined ? { origin: proposalOrigin } : {}),
