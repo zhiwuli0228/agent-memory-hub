@@ -94,6 +94,11 @@
     cursor: pointer; text-align: left; transition: background .15s, color .15s;
   }
   .navitem:hover { background: rgba(255, 255, 255, .045); color: var(--text); }
+  .navitem.sub { padding-left: 32px; font-size: 13px; }
+  .navitem.sub::before {
+    content: '└'; color: var(--text-faint); margin-right: 2px; font-size: 11px;
+  }
+  .navitem.sub .ico { opacity: .6; }
   .navitem.active {
     background: linear-gradient(90deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .015));
     color: #fff; box-shadow: inset 3px 0 0 var(--accent);
@@ -852,15 +857,15 @@ function MemoryPane({ navCount }) {
   const pendingItems = searching
     ? (resolvedSearchCat === 'all' || resolvedSearchCat === 'pending' ? searchPending : []).map((p) => ({ ...p, kind: 'pending' }))
     : pending.map((p) => ({ ...p, kind: 'pending' }));
+  // "记忆中心" contains ALL accepted layers now: L2/L3 are no longer hidden
+  // from the library (它们只是按层视图，场景/核心是同一数据的分层入口).
   const entryItems = searching
     ? (resolvedSearchCat === 'all'
         ? searchEntryHits
         : resolvedSearchCat === 'pending'
           ? []
           : searchEntryHits.filter((e) => (e.status ?? 'accepted') === resolvedSearchCat)).map((e) => ({ ...e, kind: 'entry' }))
-    : entries
-        .filter((e) => !(e.status === 'accepted' && (layerOf(e) === 'L2' || layerOf(e) === 'L3')))
-        .map((e) => ({ ...e, kind: 'entry' }));
+    : entries.map((e) => ({ ...e, kind: 'entry' }));
   const counts = (() => {
     const c = { all: pendingItems.length + entryItems.length, pending: pendingItems.length };
     for (const e of entryItems) {
@@ -935,7 +940,7 @@ function MemoryPane({ navCount }) {
         <button className=${'chip ' + (layerFilter === 'all' ? 'active' : '')} onClick=${() => setLayerFilter('all')}>全部<span className="n">${typeFiltered.length}</span></button>
         ${layers.map((b) => html`<button key=${b.key} className=${'chip ' + (layerFilter === b.key ? 'active' : '')} onClick=${() => setLayerFilter(b.key)}>${b.label}<span className="n">${b.count}</span></button>`)}
       </div>
-      <div className="hint">本地缓存优先：检索只读本地 hub，离线可用；腾讯 Memory Hub / 中心仓通过同步补充，不阻塞本地使用。L0 原始对话不写入本地 Markdown。已审核的 L2 场景在「场景」页、L3 核心在「核心」页，不在此平铺。</div>
+      <div className="hint">本地缓存优先：检索只读本地 hub，离线可用；腾讯 Memory Hub / 中心仓通过同步补充，不阻塞本地使用。L0 原始对话不写入本地 Markdown。「记忆库」现在包含 L1/L2/L3 全部已入库条目；「场景 / 核心」是同一数据的分层视图。</div>
 
       ${selectedL1.size > 0 ? html`
         <div className="batchbar">
@@ -2980,13 +2985,13 @@ function App() {
   const groups = [
     {
       id: 'memory',
-      label: '记忆管理',
+      label: '记忆中心',
       items: [
         { tab: 'library', label: '记忆库', icon: '▤', count: pendingCount },
-        { tab: 'scenarios', label: '场景 L2', icon: '◇', count: scenarioCount },
-        { tab: 'cores', label: '核心 L3', icon: '◆', count: coreCount },
-        { tab: 'trash', label: '回收站', icon: '♻', count: trashCount },
-        { tab: 'topology', label: '拓扑关系', icon: '⬡' },
+        { tab: 'scenarios', label: 'L2 场景', icon: '◇', count: scenarioCount, sub: true },
+        { tab: 'cores', label: 'L3 核心', icon: '◆', count: coreCount, sub: true },
+        { tab: 'trash', label: '回收站', icon: '♻', count: trashCount, sub: true },
+        { tab: 'topology', label: '拓扑关系', icon: '⬡', sub: true },
       ],
     },
     {
