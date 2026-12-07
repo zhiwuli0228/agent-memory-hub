@@ -76,8 +76,9 @@
   .navgroup.system { --accent: var(--accent-system); }
   .navgrouphead {
     display: flex; align-items: center; gap: 8px;
-    padding: 12px 8px 6px; cursor: pointer; user-select: none;
-    color: var(--text); font-size: 13.5px; font-weight: 700; letter-spacing: .2px;
+    padding: 11px 8px 4px; cursor: pointer; user-select: none;
+    color: var(--text-faint); font-size: 11px; font-weight: 600; letter-spacing: .6px;
+    text-transform: uppercase;
   }
   .navgrouphead::before {
     content: ''; width: 7px; height: 7px; border-radius: 50%;
@@ -89,7 +90,7 @@
   .navitem {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     width: 100%; border: none; border-radius: 8px; background: transparent;
-    color: var(--text-dim); padding: 7px 10px 7px 14px; font: inherit; font-size: 12.5px;
+    color: var(--text-dim); padding: 8px 10px 8px 14px; font: inherit; font-size: 13.5px;
     cursor: pointer; text-align: left; transition: background .15s, color .15s;
   }
   .navitem:hover { background: rgba(255, 255, 255, .045); color: var(--text); }
@@ -106,6 +107,25 @@
     margin-top: auto; border-top: 1px solid var(--border-soft); padding: 10px 8px 0;
     font-size: 11px; line-height: 1.6; color: var(--text-faint); word-break: break-all;
   }
+  .sidebar-toggle {
+    margin-left: auto; border: 1px solid var(--border-soft); background: transparent;
+    color: var(--text-dim); width: 24px; height: 24px; padding: 0; border-radius: 7px;
+    font-size: 13px; line-height: 1; cursor: pointer; flex: 0 0 auto;
+  }
+  .sidebar-toggle:hover { color: var(--text); background: rgba(255, 255, 255, .05); }
+  .sidebar.collapsed { width: 64px; flex: 0 0 64px; padding: 12px 6px; }
+  .sidebar.collapsed .brand { justify-content: center; padding: 2px 0 10px; }
+  .sidebar.collapsed .brand h1,
+  .sidebar.collapsed .brand .sub,
+  .sidebar.collapsed .navlabel,
+  .sidebar.collapsed .navgrouphead > span,
+  .sidebar.collapsed .navitem .count,
+  .sidebar.collapsed .sidefoot { display: none; }
+  .sidebar.collapsed .navgrouphead { justify-content: center; padding: 8px 0 2px; }
+  .sidebar.collapsed .navgrouphead::before { margin: 0; }
+  .sidebar.collapsed .navitem { justify-content: center; padding: 9px 0; }
+  .sidebar.collapsed .navitem .ico { margin-right: 0; font-size: 15px; }
+  .sidebar.collapsed .sidebar-toggle { margin: 0 auto; }
   @media (max-width: 880px) {
     .layout { display: block; }
     .sidebar { width: auto; height: auto; position: static; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 2px 14px; border-right: none; border-bottom: 1px solid var(--border-soft); }
@@ -2921,6 +2941,9 @@ function App() {
   const [collapsed, setCollapsed] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('memhub.nav.collapsed') || '[]')) } catch { return new Set() }
   });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem('memhub.nav.sidebarCollapsed') === '1' } catch { return false }
+  });
 
   const refreshCounts = useCallback(async () => {
     const r = await j('/api/inbox');
@@ -2944,6 +2967,9 @@ function App() {
   useEffect(() => {
     try { localStorage.setItem('memhub.nav.collapsed', JSON.stringify([...collapsed])) } catch { /* private mode */ }
   }, [collapsed]);
+  useEffect(() => {
+    try { localStorage.setItem('memhub.nav.sidebarCollapsed', sidebarCollapsed ? '1' : '0') } catch { /* private mode */ }
+  }, [sidebarCollapsed]);
 
   const statusText = status
     ? (status.workspace ? status.workspace.workspaceId + (status.workspace.exact ? '' : ' (synthetic)') : '?') +
@@ -2990,7 +3016,7 @@ function App() {
 
   return html`
     <div className="layout">
-      <aside className="sidebar">
+      <aside className=${'sidebar' + (sidebarCollapsed ? ' collapsed' : '')}>
         <div className="brand">
           <svg width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
             <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="url(#g)" stroke="#3a6df0" strokeOpacity=".6"/>
@@ -2998,6 +3024,8 @@ function App() {
             <defs><linearGradient id="g" x1="0" y1="0" x2="32" y2="32"><stop stopColor="#2c56c8"/><stop offset="1" stopColor="#16224a"/></linearGradient></defs>
           </svg>
           <h1>memhub <span className="sub">console</span></h1>
+          <button className="sidebar-toggle" onClick=${() => setSidebarCollapsed((v) => !v)}
+            title=${sidebarCollapsed ? '展开菜单' : '收起菜单'}>${sidebarCollapsed ? '»' : '«'}</button>
         </div>
         ${groups.map((g) => html`
           <div className=${'navgroup ' + g.id} key=${g.id}>
@@ -3007,7 +3035,7 @@ function App() {
             </div>
             ${collapsed.has(g.id) ? null : g.items.map((it) => html`
               <button key=${it.tab} className=${'navitem ' + (tab === it.tab ? 'active' : '')} onClick=${() => setTab(it.tab)} title=${it.label}>
-                <span><span className="ico">${it.icon}</span>${it.label}</span>
+                <span><span className="ico">${it.icon}</span><span className="navlabel">${it.label}</span></span>
                 ${it.count !== null && it.count !== undefined && it.count > 0 ? html`<span className="count">${it.count}</span>` : null}
               </button>`)}
           </div>`)}
