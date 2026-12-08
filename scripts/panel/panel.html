@@ -258,6 +258,20 @@
   textarea { width: 100%; resize: vertical; line-height: 1.5; }
   label { display: block; font-size: 12px; color: var(--text-dim); margin: 12px 0 5px; }
   .toolbar { display: flex; gap: 8px; margin: 0 0 16px; flex-wrap: wrap; align-items: center; }
+  .viewtabs {
+    display: inline-flex; gap: 4px; margin: 0 0 14px; padding: 4px;
+    border: 1px solid var(--border-soft); border-radius: 10px;
+    background: rgba(21, 26, 38, .75);
+  }
+  .viewtabs button {
+    border: none; background: transparent; color: var(--text-dim);
+    padding: 6px 16px; border-radius: 7px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .viewtabs button:hover { color: var(--text); }
+  .viewtabs button.active {
+    background: linear-gradient(180deg, rgba(91, 140, 255, .22), rgba(91, 140, 255, .10));
+    color: #fff; box-shadow: inset 0 0 0 1px rgba(91, 140, 255, .28);
+  }
   .chiprow { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 14px; align-items: center; }
   .chiprow .lbl { font-size: 11.5px; color: var(--text-faint); margin-right: 2px; letter-spacing: .4px; }
   .chip {
@@ -507,7 +521,7 @@ function Crumb({ parent, label }) {
 }
 
 // ---- 记忆库（待审核 + 已审核 + 已废弃 合并在一个分层视图里）----------------
-function MemoryPane({ navCount }) {
+function MemoryPane({ navCount, layerRequest = null, layerNonce = 0 }) {
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -547,6 +561,20 @@ function MemoryPane({ navCount }) {
   const [corePrinciple, setCorePrinciple] = useState('');
   const [coreAppliesTo, setCoreAppliesTo] = useState('');
   const [coreDerivedRefs, setCoreDerivedRefs] = useState('');
+
+  // The 记忆库 page has internal 全部 / L1 / L2 / L3 tabs. When the L1 tab is
+  // selected (or the sidebar 记忆库 entry resets it), apply the layer filter.
+  useEffect(() => {
+    if (layerRequest === null) return
+    setLayerFilter(layerRequest)
+    setTypeFilter('all')
+    setStatusFilter('all')
+    setSearching(false)
+    setSearchQuery('')
+    setSearchHits([])
+    setSearchInfo(null)
+    setQ('')
+  }, [layerNonce])
 
   const toast = (msg, kind) => {
     const el = document.createElement('div');
@@ -2939,9 +2967,9 @@ function App() {
   const [pendingCount, setPendingCount] = useState(null);
   const [distillCount, setDistillCount] = useState(null);
   const [deferredCount, setDeferredCount] = useState(null);
-  const [scenarioCount, setScenarioCount] = useState(null);
-  const [coreCount, setCoreCount] = useState(null);
   const [trashCount, setTrashCount] = useState(null);
+  const [memoryLayer, setMemoryLayer] = useState('all');
+  const [memoryNonce, setMemoryNonce] = useState(0);
   const [status, setStatus] = useState(null);
   const [collapsed, setCollapsed] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('memhub.nav.collapsed') || '[]')) } catch { return new Set() }
@@ -2988,8 +3016,6 @@ function App() {
       label: '记忆中心',
       items: [
         { tab: 'library', label: '记忆库', icon: '▤', count: pendingCount },
-        { tab: 'scenarios', label: 'L2 场景', icon: '◇', count: scenarioCount, sub: true },
-        { tab: 'cores', label: 'L3 核心', icon: '◆', count: coreCount, sub: true },
         { tab: 'trash', label: '回收站', icon: '♻', count: trashCount, sub: true },
         { tab: 'topology', label: '拓扑关系', icon: '⬡', sub: true },
       ],
@@ -3039,7 +3065,7 @@ function App() {
               <span>${collapsed.has(g.id) ? '▸' : '▾'}</span>
             </div>
             ${collapsed.has(g.id) ? null : g.items.map((it) => html`
-              <button key=${it.tab} className=${'navitem ' + (tab === it.tab ? 'active' : '')} onClick=${() => setTab(it.tab)} title=${it.label}>
+              <button key=${it.tab} className=${'navitem ' + (tab === it.tab ? 'active' : '')} onClick=${() => { setTab(it.tab); if (it.tab === 'library') { setMemoryLayer('all'); setMemoryNonce((n) => n + 1); } }} title=${it.label}>
                 <span><span className="ico">${it.icon}</span><span className="navlabel">${it.label}</span></span>
                 ${it.count !== null && it.count !== undefined && it.count > 0 ? html`<span className="count">${it.count}</span>` : null}
               </button>`)}
@@ -3052,9 +3078,18 @@ function App() {
           <div className="status" title=${statusText}>${statusText}</div>
         </div>
         <main>
-          <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}><${MemoryPane} navCount=${setPendingCount} /></div>
-          <div className=${'tabpane ' + (tab === 'scenarios' ? 'active' : '')}><${ScenarioPane} active=${tab === 'scenarios'} navCount=${setScenarioCount} /></div>
-          <div className=${'tabpane ' + (tab === 'cores' ? 'active' : '')}><${CorePane} active=${tab === 'cores'} navCount=${setCoreCount} /></div>
+          <div className=${'tabpane ' + (tab === 'library' ? 'active' : '')}>
+            <div className="viewtabs">
+              ${[['all', '全部记忆'], ['L1', 'L1 原子'], ['L2', 'L2 场景'], ['L3', 'L3 核心']].map(([key, label]) => html`
+                <button key=${key} className=${memoryLayer === key ? 'active' : ''}
+                  onClick=${() => { setMemoryLayer(key); setMemoryNonce((n) => n + 1); }}>${label}</button>`)}
+            </div>
+            ${memoryLayer === 'L2'
+              ? html`<${ScenarioPane} active=${true} />`
+              : memoryLayer === 'L3'
+                ? html`<${CorePane} active=${true} />`
+                : html`<${MemoryPane} navCount=${setPendingCount} layerRequest=${memoryLayer === 'L1' ? 'L1' : 'all'} layerNonce=${memoryNonce} />`}
+          </div>
           <div className=${'tabpane ' + (tab === 'trash' ? 'active' : '')}><${TrashPane} active=${tab === 'trash'} navCount=${setTrashCount} /></div>
           <div className=${'tabpane ' + (tab === 'topology' ? 'active' : '')}><${TopologyPane} active=${tab === 'topology'} /></div>
           <div className=${'tabpane ' + (tab === 'distill' ? 'active' : '')}><${DistillPane} /></div>
