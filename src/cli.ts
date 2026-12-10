@@ -843,7 +843,14 @@ export function main(argv: string[]): number {
                 ...(originId !== undefined ? { originId } : {}),
                 actor: 'model',
               }, { readSequences, writeSequences, appendLedger: (r, record) => appendLedger(ledgerPath(r), record) })
-              results.push({ index, proposalId: proposal.id, path: proposal.path, scope: department ? 'department' : team !== '' ? `team:${team}` : `project:${workspace.workspaceId}` })
+              results.push({
+                index,
+                proposalId: proposal.id,
+                path: proposal.path,
+                scope: department ? 'department' : team !== '' ? `team:${team}` : `project:${workspace.workspaceId}`,
+                ...(proposal.duplicate !== undefined ? { duplicate: proposal.duplicate } : {}),
+                ...(proposal.autoSupersedes !== undefined ? { autoSupersedes: proposal.autoSupersedes } : {}),
+              })
             } catch (error) {
               results.push({ index, error: error instanceof Error ? error.message : String(error) })
             }

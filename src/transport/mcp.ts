@@ -156,7 +156,7 @@ export const TOOLS: Record<string, ToolDef> = {
   },
   memory_propose: {
     description:
-      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the panel or `memhub inbox`. Always include sourceRefs evidence. To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow), pass supersedes: [entryId] — approval upgrades that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass department: true for the department/global layer. Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
+      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the panel or `memhub inbox`. Always include sourceRefs evidence. Write the title as a standalone conclusion (not "任务回写：…" or "完成了…" process narration); near-identical submissions are deduped — if the result contains duplicate, do NOT submit again: reuse duplicate.existingId (a pending twin absorbed the new evidence; an accepted twin was auto-superseded). To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow), pass supersedes: [entryId] — approval upgrades that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass department: true for the department/global layer. Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -259,7 +259,11 @@ export const TOOLS: Record<string, ToolDef> = {
           path: proposal.path,
           scope: department ? 'department' : team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace',
           pendingCount,
-          nextStep: 'human approval via panel or `memhub inbox approve`',
+          ...(proposal.duplicate !== undefined ? { duplicate: proposal.duplicate } : {}),
+          ...(proposal.autoSupersedes !== undefined ? { autoSupersedes: proposal.autoSupersedes } : {}),
+          nextStep: proposal.duplicate?.kind === 'pending'
+            ? 'duplicate: reuse the existing proposal (new evidence was merged); do not submit it again'
+            : 'human approval via panel or `memhub inbox approve`',
         }
       }),
   },

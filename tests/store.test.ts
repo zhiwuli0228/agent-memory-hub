@@ -127,7 +127,7 @@ describe('store: pending proposals', () => {
     createProposal(root, { ...baseInput, sourceRefs: ['note:x'] }, helpers)
     const entry = commitKnowledge(root, baseInput, helpers)
     expect(entry.id).toBe('DEC-000001')
-    const second = createProposal(root, { ...baseInput, sourceRefs: ['note:y'] }, helpers)
+    const second = createProposal(root, { ...baseInput, title: '写锁改为租约（第二版）', summary: '另一个独立提案的摘要。' }, helpers)
     expect(second.id).toBe('PRO-000002')
   })
 })

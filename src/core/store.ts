@@ -4,6 +4,7 @@ import { atomicWrite } from './atomic.js'
 import { ErrorCode, HubError } from './errors.js'
 import { historyDir, knowledgeDir, pendingDir } from './hub.js'
 import { nextKnowledgeId, nextProposalId } from './ids.js'
+import { normalizedTitle, textSimilarity } from './similarity.js'
 import { parseIso, nowIso } from './time.js'
 import { isMemoryLayer, roleForLayer } from './layers.js'
 import { parseKnowledgeFile, parseKnowledgeFrontmatter, splitFrontmatter } from './frontmatter.js'
@@ -901,6 +902,14 @@ export function hardDeleteEntry(
 /** Create a pending candidate (models may do this; humans approve via commitKnowledge).
  * `supersedes` names an existing entry this proposal re-extracts: approving it
  * bumps that entry's version instead of creating a duplicate. */
+export interface ProposalDuplicate {
+  kind: 'pending' | 'accepted'
+  existingId: string
+  similarity: number
+  mergedEvidence?: boolean
+  autoSupersedes?: boolean
+}
+
 export function createProposal(
   root: string,
   input: Omit<SaveKnowledgeInput, 'id'> & {
@@ -921,7 +930,7 @@ export function createProposal(
     writeSequences: (root: string, seq: Record<string, number>) => void
     appendLedger: (root: string, record: LedgerRecord) => void
   },
-): { id: string; path: string } {
+): { id: string; path: string; duplicate?: ProposalDuplicate; autoSupersedes?: string } {
   // ADR-0031: a distill proposal without a batch id would still land in the
   // distill queue but ungrouped (no run card, no rollback unit), so reject it
   // at the single write path rather than letting each transport re-check.
@@ -964,6 +973,61 @@ export function createProposal(
       throw new HubError(ErrorCode.E_VALIDATION, `distilledFrom references an unknown entry: ${sourceId}`, { sourceId })
     }
   }
+  // Intake dedupe: sessions often submit the same conclusion repeatedly. A
+  // near-identical pending proposal absorbs the new evidence instead of
+  // creating a twin; a near-identical accepted entry becomes a supersedes
+  // revision (approval bumps it) instead of forking.
+  let duplicate: ProposalDuplicate | undefined
+  let autoSupersedesId: string | undefined
+  if (input.origin !== 'distill' && (input.supersedes ?? []).length === 0 && distilledFrom.length === 0) {
+    const scopeKey = (scope: { level: string; workspaceId?: string; domainId?: string }): string =>
+      `${scope.level}:${scope.workspaceId ?? ''}:${scope.domainId ?? ''}`
+    const sameScope = (scope: { level: string; workspaceId?: string; domainId?: string }): boolean =>
+      scopeKey(scope) === scopeKey(input.scope)
+    const candidateText = { title: input.title, summary: input.summary, tags: input.tags ?? [] }
+    const layerOf = (extra: Record<string, unknown> | undefined): string => (typeof extra?.['layer'] === 'string' ? extra['layer'] : 'L1')
+    const inputLayer = layerOf(input.extra)
+    const pendingMatches = listProposals(root)
+      .filter((proposal) => !isProposalDeferred(proposal) && proposal.frontmatter.type === input.type && sameScope(proposal.frontmatter.scope) && layerOf(proposal.frontmatter.extra) === inputLayer)
+      .map((proposal) => ({
+        id: proposal.id,
+        path: proposal.path,
+        oldRefs: typeof proposal.frontmatter.extra['source_refs'] === 'string' ? (proposal.frontmatter.extra['source_refs'] as string) : '',
+        similarity: textSimilarity({ title: proposal.frontmatter.title, summary: proposal.frontmatter.summary, tags: proposal.frontmatter.tags }, candidateText),
+      }))
+      .sort((a, b) => b.similarity - a.similarity)
+    const pendingHit = pendingMatches[0]
+    if (pendingHit !== undefined && pendingHit.similarity >= 0.9) {
+      const additions = (input.sourceRefs ?? []).map((ref) => ref.trim()).filter((ref) => ref !== '' && !pendingHit.oldRefs.includes(ref))
+      let mergedEvidence = false
+      if (additions.length > 0) {
+        patchFrontmatterLine(pendingHit.path, 'source_refs', `${pendingHit.oldRefs} ${additions.join(' ')}`.trim())
+        mergedEvidence = true
+        helpers.appendLedger(root, {
+          type: 'proposal.duplicate_merged',
+          proposalId: pendingHit.id,
+          similarity: pendingHit.similarity,
+          refs: additions,
+          at: new Date().toISOString(),
+        })
+      }
+      duplicate = { kind: 'pending', existingId: pendingHit.id, similarity: pendingHit.similarity, mergedEvidence }
+      return { id: pendingHit.id, path: pendingHit.path, duplicate }
+    }
+    const acceptedMatches = listEntries(root)
+      .filter((entry) => entry.frontmatter.status === 'accepted' && entry.frontmatter.type === input.type && sameScope(entry.frontmatter.scope) && layerOf(entry.frontmatter.extra) === inputLayer)
+      .map((entry) => ({
+        id: entry.frontmatter.id,
+        similarity: textSimilarity({ title: entry.frontmatter.title, summary: entry.frontmatter.summary, tags: entry.frontmatter.tags }, candidateText),
+      }))
+      .sort((a, b) => b.similarity - a.similarity)
+    const acceptedHit = acceptedMatches[0]
+    if (acceptedHit !== undefined && acceptedHit.similarity >= 0.9) {
+      autoSupersedesId = acceptedHit.id
+      duplicate = { kind: 'accepted', existingId: acceptedHit.id, similarity: acceptedHit.similarity, autoSupersedes: true }
+    }
+  }
+  const effectiveSupersedes = autoSupersedesId !== undefined ? [autoSupersedesId] : (input.supersedes ?? [])
   const ts = helpers.nowIsoValue ?? nowIso()
   // Same collision guard as knowledge ids: pending proposals pulled or
   // created earlier locally must never be re-minted.
@@ -973,7 +1037,7 @@ export function createProposal(
   // this proposal was being written) and isolate the dispute instead of
   // silently overwriting. Absent target locally -> no base -> legacy path.
   let supersedesBase: number | undefined
-  const supersedesFirst = input.supersedes?.[0]
+  const supersedesFirst = effectiveSupersedes[0]
   if (supersedesFirst !== undefined) {
     try {
       supersedesBase = getEntry(root, supersedesFirst).frontmatter.version
@@ -995,7 +1059,7 @@ export function createProposal(
     extra: {
       ...(input.extra ?? {}),
       source_refs: input.sourceRefs.join(' '),
-      ...(input.supersedes !== undefined && input.supersedes.length > 0 ? { supersedes: input.supersedes.join(' ') } : {}),
+      ...(effectiveSupersedes.length > 0 ? { supersedes: effectiveSupersedes.join(' ') } : {}),
       ...(supersedesBase !== undefined ? { supersedes_base: String(supersedesBase) } : {}),
       ...(input.origin !== undefined ? { origin: input.origin } : {}),
       ...(input.originId !== undefined ? { origin_id: input.originId } : {}),
@@ -1010,9 +1074,9 @@ export function createProposal(
     action: 'propose',
     id: proposalId,
     source_refs: input.sourceRefs,
-    ...(input.supersedes !== undefined && input.supersedes.length > 0 ? { supersedes: input.supersedes } : {}),
+    ...(effectiveSupersedes.length > 0 ? { supersedes: effectiveSupersedes } : {}),
   })
-  return { id: proposalId, path }
+  return { id: proposalId, path, ...(duplicate !== undefined ? { duplicate } : {}), ...(autoSupersedesId !== undefined ? { autoSupersedes: autoSupersedesId } : {}) }
 }
 
 /** List pending candidates. */

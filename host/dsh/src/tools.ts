@@ -182,7 +182,7 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
   define({
     name: 'memory_propose',
     description:
-      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the serve panel or `memhub inbox`. Always include sourceRefs evidence. To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow into a universal one), pass supersedes: [entryId] — approval then bumps that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass department: true for the department/global layer. Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
+      'Create a pending candidate (pending/PRO-*.md). This NEVER writes knowledge/ directly — a human must approve via the serve panel or `memhub inbox`. Always include sourceRefs evidence. Write the title as a standalone conclusion (not "任务回写：…" or "完成了…" process narration); near-identical submissions are deduped — if the result contains duplicate, do NOT submit again: reuse duplicate.existingId (a pending twin absorbed the new evidence; an accepted twin was auto-superseded). To RE-EXTRACT an existing entry (e.g. generalize an environment-specific flow into a universal one), pass supersedes: [entryId] — approval then bumps that entry\'s version instead of creating a duplicate. Pass team=<teamId> to propose into that team/domain layer (still human-approved before it lands). Pass department: true for the department/global layer. Pass private: true to write straight into the personal tier (knowledge-private/ — never leaves the hub, no team approval).',
     parameters: {
       type: 'object',
       properties: {
@@ -268,7 +268,17 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
             appendLedger: (root, record) => hub.appendLedger(hub.ledgerPath(root), record),
           },
         )
-        return { proposalId: proposal.id, path: proposal.path, scope: department ? 'department' : team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace', pendingCount: hub.listProposals(ctx.root).length, nextStep: 'human approval via panel or `memhub inbox approve`' }
+        return {
+          proposalId: proposal.id,
+          path: proposal.path,
+          scope: department ? 'department' : team !== undefined && team !== '' ? `team:${team}` : 'project:current-workspace',
+          pendingCount: hub.listProposals(ctx.root).length,
+          ...(proposal.duplicate !== undefined ? { duplicate: proposal.duplicate } : {}),
+          ...(proposal.autoSupersedes !== undefined ? { autoSupersedes: proposal.autoSupersedes } : {}),
+          nextStep: proposal.duplicate?.kind === 'pending'
+            ? 'duplicate: reuse the existing proposal (new evidence was merged); do not submit it again'
+            : 'human approval via panel or `memhub inbox approve`',
+        }
       } finally {
         hub.releaseLock(ctx.root, token)
       }
@@ -330,16 +340,20 @@ export function createTools(ctx: HubContext): Array<ToolDefinition & { run: (arg
             writeSequences: hub.writeSequences,
             appendLedger: (r: string, rec: unknown) => hub.appendLedger(`${r}/records/ledger.jsonl`.replace('//records', '/records'), rec as never),
           }
-          const title = `任务回写：${note.trim().slice(0, 30)}`
+          // A conclusion-style title, not "任务回写：<note>" — the latter is
+          // exactly the process narration the distill quality gate rejects.
+          const clean = note.trim()
+          const firstClause = clean.split(/[。！？\n]/)[0]?.trim() ?? clean
+          const title = (firstClause.length >= 12 ? firstClause : `会话记忆：${clean.slice(0, 40)}`).slice(0, 80)
           const proposal = hub.createProposal(ctx.root, {
             type: 'knowledge',
             title,
-            summary: note.trim().slice(0, 120),
+            summary: clean.slice(0, 200),
             scope: { level: 'project', workspaceId: ctx.workspace.workspaceId },
-            tags: ['auto-writeback'],
+            tags: ['session-writeback'],
             body: note,
             actor: process.env['MEMHUB_USER'] ?? 'session-close',
-            sourceRefs: ['task.closed'],
+            sourceRefs: [`note: ${clean.slice(0, 200)}`, 'task.closed'],
           }, helpers)
           const pendingCount = hub.listProposals(ctx.root).length
           return { closed: true, proposal: proposal.id, pendingCount, hint: `面板 inbox 审批后入库；另有 ${pendingCount - 1} 条待审` }
