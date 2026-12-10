@@ -38,7 +38,14 @@
 - [ ] 类型选对（`decision`/`constraint`/`api-catalog` 会被逐条审批，其余可批量）
 - [ ] 行为塑造型（会改变未来行为的）确实标成了 `decision`/`constraint`
 
-## F. 接线（不过就整批作废重来）
+## F. 合并组与零产出（v2）
+
+- [ ] `entryMergeGroups` 每一组都处理过：合并 or 明确记录“无增量/结论冲突，跳过”
+- [ ] 合并稿带 `distilledFrom` 全组 id；单条修订才用 `supersedes`
+- [ ] 没有为了凑数提交；没有合格候选时提交 0 条并如实说明
+- [ ] 没有重复 `recentRejected` 里的标题/结论
+
+## G. 接线（不过就整批作废重来）
 
 - [ ] 每条都带 `origin: "distill"`
 - [ ] 每条都带 `originId: "<RUN_ID>"`（同一批次同一个）

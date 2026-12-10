@@ -4,8 +4,27 @@ import { fileURLToPath } from 'node:url'
 
 // One source of truth for the distillation skill: the same SKILL.md that
 // cross-host agents read is embedded in the bundle and registered at runtime.
-const skillPath = fileURLToPath(new URL('../../skills/memory-distill/SKILL.md', import.meta.url))
-const skill = readFileSync(skillPath, 'utf8')
+// The skill system's register() only accepts one content string (no sibling
+// resource files), so the detailed extraction/merge/self-check docs are
+// appended as appendices — otherwise a model only sees SKILL.md and silently
+// loses the negative examples, evidence rules and 0-output discipline.
+const readSkill = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
+const skill = readSkill('../../skills/memory-distill/SKILL.md')
+const extractRules = readSkill('../../skills/memory-distill/prompt/extract-l1.md')
+const mergeRules = readSkill('../../skills/memory-distill/prompt/merge-l2.md')
+const selfCheck = readSkill('../../skills/memory-distill/checklists/self-check.md')
+const bundledSkill = [
+  skill,
+  '---',
+  '# 附录 A：抽取细则（extract-l1）',
+  extractRules,
+  '---',
+  '# 附录 B：合并细则（merge-l2）',
+  mergeRules,
+  '---',
+  '# 附录 C：提交前自检（self-check）',
+  selfCheck,
+].join('\n\n')
 
 await esbuild.build({
   entryPoints: ['src/index.ts'],
@@ -18,7 +37,7 @@ await esbuild.build({
   sourcemap: true,
   minify: false,
   define: {
-    __DISTILL_SKILL__: JSON.stringify(skill),
+    __DISTILL_SKILL__: JSON.stringify(bundledSkill),
   },
 })
 console.log('host/dsh: bundled dist/index.js')

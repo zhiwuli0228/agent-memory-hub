@@ -931,6 +931,31 @@ export function createProposal(
       'origin="distill" requires originId (RUN-xxxx) so the batch groups in the 蒸馏审核 queue',
     )
   }
+  if (input.origin === 'distill') {
+    // Evidence is not optional: a distill proposal without source refs is a
+    // hallucination signal. This is a last-resort gate on top of the skill's
+    // self-check, because scheduled runs occasionally skip instructions.
+    const refs = (input.sourceRefs ?? []).map((ref) => ref.trim()).filter((ref) => ref !== '')
+    if (refs.length === 0) {
+      throw new HubError(ErrorCode.E_VALIDATION, 'a distill proposal needs at least one non-empty sourceRefs evidence entry')
+    }
+    // Reject obvious twin proposals by normalized title against pending and
+    // accepted entries; revisions must use supersedes so history is preserved.
+    const normalizeTitle = (value: string): string => value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+    const titleKey = normalizeTitle(input.title)
+    const allowed = new Set(input.supersedes ?? [])
+    const merging = new Set(input.distilledFrom ?? [])
+    const conflict = [...listProposals(root), ...listEntries(root)].find(
+      (entry) => normalizeTitle(entry.frontmatter.title) === titleKey && !allowed.has(entry.frontmatter.id) && !merging.has(entry.frontmatter.id),
+    )
+    if (conflict !== undefined) {
+      throw new HubError(
+        ErrorCode.E_CONFLICT,
+        `a proposal or entry with the same title already exists: ${conflict.frontmatter.id}; use supersedes or a distinct conclusion`,
+        { existingId: conflict.frontmatter.id },
+      )
+    }
+  }
   const distilledFrom = (input.distilledFrom ?? []).map((id) => id.trim()).filter((id) => id !== '')
   for (const sourceId of distilledFrom) {
     try {

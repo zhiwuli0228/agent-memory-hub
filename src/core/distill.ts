@@ -134,7 +134,7 @@ export interface DistillRun {
   notes?: string
 }
 
-export const DISTILL_PROMPT_VERSION = 'distill-v1'
+export const DISTILL_PROMPT_VERSION = 'distill-v2'
 /** Runs older than this keep their terminal status; a 'running' one is stale. */
 export const RUN_STALE_MS = 6 * 3600_000
 /** Research §10.2: quality degrades once the review queue passes ~50 items. */
@@ -683,6 +683,8 @@ export function portableDistillPrompt(
     '- 类型决定审核等级：decision/constraint/api-catalog 逐条，其余可批量。',
     '- 分层：单条原子事实默认 L1；由多条 L1 归纳出的场景/流程用 layer="L2"；跨场景的原则/模板用 layer="L3"（memory_propose 的 layer 参数，批准后保留；不填就按 L1 归档）。',
     '- 合并优先：material.entryMergeGroups（或 curate.entryMerges）给出相似已入库组时，每组先写一条**精炼合并稿**，distilledFrom 列出该组全部 id；批准后这些来源自动废弃进回收站。语义不同/结论冲突的条目不要硬合。',
+    '- 质量门：证据不足、与 entries/pendingTitles/recentRejected 重复、代码可直接推导、空泛的正确废话、凑数一律丢弃；没有合格候选就提交 0 条并如实汇报。',
+    '- 坏提案示例：任务回写流水账、「注意配置正确性」这类空话、「某组件有几个坑」清单拼接、与 recentRejected 同义的换皮版。',
     '',
     '硬约束：',
     '- **绝不**调用 memory_commit / `memhub inbox approve` / 直接写 knowledge/；批准只能由人在面板「蒸馏审核」（127.0.0.1:7777）或 `memhub inbox approve` 完成。',

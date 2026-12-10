@@ -2,6 +2,7 @@ import { ErrorCode, HubError } from '../core/errors.js'
 import { acquireLock, assertFencing, releaseLock } from '../core/lock.js'
 import { analyzeCurate } from '../core/curate.js'
 import { buildExtractionMaterial, countLedgerEventsSince, readExtractState } from '../core/extract.js'
+import { ledgerPath, readLedger } from '../core/ledger.js'
 import {
   closeReviewedRuns,
   computeDistillStatus,
@@ -141,7 +142,16 @@ export function runDistillAction(root: string, args: Record<string, unknown>): u
       mergeThreshold: config.thresholds.mergeSimilarity,
       agingDays: config.thresholds.agingDays,
     })
-    return { ...material, entryMergeGroups: curate.entryMerges.slice(0, 50) }
+    // The model should not re-propose recently rejected titles/conclusions.
+    const recentRejected = readLedger(ledgerPath(root))
+      .filter((record) => record['type'] === 'proposal.rejected')
+      .slice(-20)
+      .map((record) => ({
+        proposalId: typeof record['proposalId'] === 'string' ? record['proposalId'] : '',
+        note: typeof record['note'] === 'string' ? record['note'] : '',
+        at: typeof record['at'] === 'string' ? record['at'] : '',
+      }))
+    return { ...material, entryMergeGroups: curate.entryMerges.slice(0, 50), recentRejected }
   }
   if (action === 'curate') {
     const config = readDistillConfig(root)

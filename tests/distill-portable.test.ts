@@ -67,6 +67,63 @@ describe('portable distillation without DSH', () => {
     expect(listProposals(root)).toHaveLength(0)
   })
 
+  it('rejects a distill proposal without evidence and a twin title without supersedes', () => {
+    const root = hub()
+    const helpers = {
+      readSequences,
+      writeSequences,
+      appendLedger: (r: string, record: Parameters<typeof appendLedger>[1]) => appendLedger(ledgerPath(r), record),
+    }
+    expect(() => createProposal(root, {
+      type: 'knowledge',
+      title: '没有证据的蒸馏结论',
+      summary: '没有证据',
+      scope: { level: 'project', workspaceId: 'w' },
+      tags: [],
+      body: 'b',
+      sourceRefs: [],
+      origin: 'distill',
+      originId: 'RUN-20261207-a',
+    }, helpers)).toThrow(/sourceRefs/)
+
+    const first = createProposal(root, {
+      type: 'knowledge',
+      title: '蒸馏双胞胎测试标题',
+      summary: '第一条',
+      scope: { level: 'project', workspaceId: 'w' },
+      tags: [],
+      body: 'b',
+      sourceRefs: ['note: 原文证据'],
+      origin: 'distill',
+      originId: 'RUN-20261207-a',
+    }, helpers)
+    expect(() => createProposal(root, {
+      type: 'knowledge',
+      title: '蒸馏 双胞胎 测试标题',
+      summary: '第二条',
+      scope: { level: 'project', workspaceId: 'w' },
+      tags: [],
+      body: 'b',
+      sourceRefs: ['note: 原文证据'],
+      origin: 'distill',
+      originId: 'RUN-20261207-a',
+    }, helpers)).toThrow(/same title/)
+
+    // A deliberate revision is allowed when it points at the target.
+    expect(() => createProposal(root, {
+      type: 'knowledge',
+      title: '蒸馏双胞胎测试标题',
+      summary: '修订版',
+      scope: { level: 'project', workspaceId: 'w' },
+      tags: [],
+      body: 'b',
+      sourceRefs: ['note: 原文证据'],
+      origin: 'distill',
+      originId: 'RUN-20261207-a',
+      supersedes: [first.id],
+    }, helpers)).not.toThrow()
+  })
+
   it('core createProposal enforces originId for origin="distill"', () => {
     const root = hub()
     const helpers = {

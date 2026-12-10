@@ -186,16 +186,14 @@ export function buildExtractionMaterial(
     })),
     repair: options.repair ?? [],
     instruction:
-      'Distill REUSABLE, host-agnostic knowledge from ledgerEvents. Generalize environment-specific flows ' +
-      '(parameters -> placeholders, per-env details -> a dedicated section). Submit each proposal with the ' +
-      'host `memory_propose` tool (MCP / DSH) carrying origin="distill" and originId=<RUN-id>; use supersedes ' +
-      'to re-extract an existing entry instead of duplicating. Run `memhub curate` first and let duplicate/merge ' +
-      'rows decide supersedes vs a new entry. Never re-propose something already in entries. `deferred` entries ' +
-      'are REFERENCE ONLY (待确认, not accepted knowledge): use them to avoid duplicates / borrow context, never ' +
-      'as facts and never re-propose them verbatim. If `repair` is non-empty, this is a REPAIR run: ' +
-      'the previous batch was rejected/rolled back; address the feedback explicitly, do not repeat the rejected ' +
-      'titles, and use supersedes when correcting an entry that already exists. Finish the run with `memhub distill run finish` (that advances ' +
-      'the watermark) — never `memhub propose` (no such command).' +
+      '【蒸馏执行规则 v2】只提取半年后仍可复用、且不看本次上下文推不出来的结论；不要做泛化总结。' +
+      '1) 先合并：entryMergeGroups（curate.entryMerges）非空时，每组先写一条精炼合并稿，distilledFrom 必须列出该组全部 id；无新增量或结论不同就不要硬合。' +
+      '2) 再处理 ledgerEvents：对照 entries / pendingTitles / deferred / recentRejected 去重；已存在则跳过，需要修订用 supersedes。deferred 仅作参考（REFERENCE ONLY），不得当事实或原文重提。' +
+      '3) 证据铁律：每条 sourceRefs 至少一条 note: 原文引用（≤200 字）或 file: 路径；没有证据不提交。' +
+      '4) 质量：一条一结论、句句自含，写清 结论/依据/适用范围/代价；禁止过程叙述、代码可直接推导的内容、一次性临时状态、敏感信息、空泛的正确废话。' +
+      '5) 数量：最多 maxCandidates；宁少勿滥；0 条是合法结果，必须如实汇报，绝不凑数或重复提交。' +
+      '6) 用 host 的 memory_propose 提交：每条必须带 origin="distill"、originId=<RUN-id>；处理完用 finish（counts 含 candidates/proposed/rejected），失败用 fail。' +
+      'repair 非空时（REPAIR run）按反馈修正，不重复被拒标题。' +
       (options.instructionExtra !== undefined && options.instructionExtra !== ''
         ? `\n${options.instructionExtra}`
         : ''),

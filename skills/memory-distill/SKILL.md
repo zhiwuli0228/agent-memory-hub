@@ -28,9 +28,26 @@ description: 定时/批量把会话与事件流蒸馏成可复用的长期记忆
 4. **去环境细节**：具体参数→占位符，per-env 细节→单独章节。
 5. **类型决定审核等级**：`decision`/`constraint`/`api-catalog` 逐条审批；其余可批量。
 6. **分层明确**：单条原子事实默认 L1；由多条 L1 归纳出的场景/流程用 `layer: "L2"`；跨场景的原则/模板用 `layer: "L3"`。`memory_propose` 的 `layer` 参数会在批准后保留，不填则按 L1 归档。
-7. **合并优先（防记忆膨胀）**：`curate.entryMerges` 给出相似已入库组时，每组产出一条精炼合并稿，`distilledFrom` 列出该组全部 id；人工批准后这些来源自动软废弃进回收站。结论不同或只是同主题的条目不要硬合。
-6. **不重复提交**：材料里给了既有条目、待审标题与 `deferred`（待确认参考）；先查重再提，deferred 只能借鉴、不能当事实或原样重提。
-7. **水位只在提交成功后推进**：中途失败不要 `distill run finish`，宁可重跑。
+7. **合并优先（防记忆膨胀）**：`curate.entryMerges` / `material.entryMergeGroups` 给出相似已入库组时，**先**每组产出一条精炼合并稿，`distilledFrom` 列出该组全部 id；人工批准后这些来源自动软废弃进回收站。结论不同或只是同主题的条目不要硬合。
+8. **不重复提交**：对照既有条目、`pendingTitles`、`recentRejected` 与 `deferred`（仅参考）先查重；同标题用 `supersedes`，不得原样重提。
+9. **水位只在提交成功后推进**：中途失败不要 `distill run finish`，宁可重跑。
+
+## 质量门（v2，提交前逐条过）
+
+> 这一节比“正面清单”更重要：坏记忆的代价远高于漏掉好记忆。任一条不过 → 丢弃该候选，不要硬提。
+
+| 门 | 不合格示例 | 处置 |
+| --- | --- | --- |
+| **证据** | 只有“见文档”“已修复”，没有 `note:` 原文 | 丢弃 |
+| **去重** | 标题与 `entries`/`pendingTitles`/`recentRejected` 同义 | 跳过；修订用 `supersedes` |
+| **价值** | 从函数签名/README 一眼可推 | 丢弃 |
+| **形态** | “某组件有几个坑”“注意配置正确性”这类清单/废话 | 丢弃，除非能说出共同根因或边界 |
+| **增量** | 只是把几条 L1 拼起来，没有共性/边界/失效条件 | 不合并，保留原 L1 |
+| **过程** | “任务回写：我先试了 X 再试了 Y” | 丢弃（除非失败本身可复用） |
+| **数量** | 为凑满 maxCandidates 而提交 | 0 条合法，如实汇报 |
+
+**允许并鼓励零产出**：材料里没有合格候选时，提交 0 条并说明“本轮无新增知识”，不要用泛化总结填空。
+
 
 ## 面板配置（由 `memory_distill config` 读取，不要自己猜默认值）
 
@@ -131,20 +148,23 @@ CLI 等价：`memhub extract material --root <hub>`（外部调度器用）。
 memory_distill({ action: "curate" })
 ```
 
-先看 `duplicates` / `merges` / `aging`：重复项走 `supersedes`，合并项写合并稿，老化项只提示（不要顺手改正文）。CLI 等价：`memhub curate`（会把报告落到 `reports/`）。
+先看 `entryMerges`（相似已入库组）→ `duplicates` / `merges` / `aging`：合并组先产出合并稿；重复项走 `supersedes`，老化项只提示（不要顺手改正文）。CLI 等价：`memhub curate`（会把报告落到 `reports/`）。
 
-### 第 3 步：蒸馏（本 skill 的核心推理）
+### 第 3 步：蒸馏（两遍，先合并后事件）
 
-按 `prompt/extract-l1.md` 的规则处理材料。要点：
+**Pass A：合并组优先（防膨胀）**
+- 对 `material.entryMergeGroups`（或 `curate.entryMerges`）每组写一条精炼合并稿，`distilledFrom` 列出该组全部 id；没有增量/结论冲突就跳过并在汇报里说明。
+- 合并稿必须写出 L1 各自说不出的东西（共同根因/适用边界/失效条件），不能只是拼接。
 
-- 遍历 `ledgerEvents`，找出**产生了可复用结论**的事件（决策、踩坑修复、流程确立、配置约定）
-- 对每条候选，先查 `entries` 与 `pendingTitles` 是否已有 → 有则跳过或走 `supersedes`
-- 为每条候选收集证据：事件 id + 原文片段
-- 按类型学打标（`decision` / `constraint` / `knowledge` / `process` / `api-catalog` / `playbooks` / `assets`）
-- 遵守 `config.scope`：`types` 为空=全部类型；`includeTags` / `excludeTags` 过滤；`destination=domain` 时提案带 `team=<domainId>`，否则落当前 project
-- 对照 `checklists/self-check.md` 逐条自检，不合格的直接丢弃而不是硬提
+**Pass B：事件抽取**
+- 遍历 `ledgerEvents`，找出**产生了可复用结论**的事件（决策、踩坑修复、流程确立、配置约定）；先避开 `entryMergeGroups` 已覆盖的来源。
+- 对每条候选，先查 `entries` / `pendingTitles` / `recentRejected` 是否已有 → 有则跳过或走 `supersedes`。
+- 为每条候选收集证据：事件 id + 原文片段（≤200 字）；没有原文证据不提交。
+- 按类型学打标（`decision` / `constraint` / `knowledge` / `process` / `api-catalog` / `playbooks` / `assets`）。
+- 遵守 `config.scope`：`types` 为空=全部类型；`includeTags` / `excludeTags` 过滤；`destination=domain` 时提案带 `team=<domainId>`，否则落当前 project。
+- 逐条过 `checklists/self-check.md` 与上面的「质量门」；不合格直接丢弃，不要硬提。
 
-单轮候选数受 `config.batch.maxCandidates` 限制（默认 30）。**宁少勿滥**：审核疲劳的实证阈值是 20 条后开始盲批。
+单轮候选数受 `config.batch.maxCandidates` 限制（默认 30）。**宁少勿滥**：审核疲劳的实证阈值是 20 条后开始盲批；0 条是合法结果。
 
 ### 第 4 步：提交提案
 

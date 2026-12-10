@@ -59,7 +59,7 @@ describe('memory-distill skill', () => {
 
   it('self-check checklist gates value, evidence, quality, dedupe and wiring', () => {
     const check = read(join('checklists', 'self-check.md'))
-    for (const section of ['A. 价值', 'B. 证据', 'C. 质量', 'D. 去重', 'E. 类型与审批等级', 'F. 接线']) {
+    for (const section of ['A. 价值', 'B. 证据', 'C. 质量', 'D. 去重', 'E. 类型与审批等级', 'F. 合并组与零产出', 'G. 接线']) {
       expect(check).toContain(section)
     }
     expect(check).toContain('丢弃')
