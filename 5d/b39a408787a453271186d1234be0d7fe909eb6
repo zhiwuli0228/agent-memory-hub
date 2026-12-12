@@ -1,0 +1,18 @@
+host/dsh/README.md
+  h_119ac90e75796c 17
+host/dsh/client.js
+  h_119ac90e75796c 19-41,43-45,47,264-273,287-297
+host/dsh/tests/client-surface.test.ts
+  h_119ac90e75796c 42,47-54,57-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "5db39a408787a453271186d1234be0d7fe909eb6",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
