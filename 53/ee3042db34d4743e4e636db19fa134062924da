@@ -1,0 +1,24 @@
+host/dsh/README.md
+  h_119ac90e75796c 17-20
+host/dsh/client.js
+  h_119ac90e75796c 18-37,39,259
+host/dsh/cordis.patch.yml
+  h_119ac90e75796c 2-11
+host/dsh/src/index.ts
+  h_119ac90e75796c 4-5,153-171,177
+host/dsh/tests/client-surface.test.ts
+  h_119ac90e75796c 42,45-56
+scripts/publish-digitalview.mjs
+  h_119ac90e75796c 52,115-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "53ee3042db34d4743e4e636db19fa134062924da",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
