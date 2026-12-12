@@ -14,6 +14,10 @@ install_bundle dsh-agent-memory-hub
 插件首次激活时会自己建一个（默认 `~/mem-hub`），并把侧栏「记忆中枢」面板的数据源
 （`127.0.0.1:7777`）一起启动。
 
+改名（scoped）发行版——如内网 `@digitalview/dsh-agent-memory-hub`——同样安装：client 半会从
+loader URL 自探测包名（模块 id 与 `plugins.row.config` 键随包名自适应），发包脚本同步改写补丁行
+`name`（见 `scripts/publish-digitalview.mjs`）；两者缺一，浏览器半侧都会挂不上。
+
 ## 兼容性
 
 - DSH `>=0.2.0-rc.1 <0.3.0-0`，**含 `0.2.3-alpha`**：alpha 把工具执行器改成 tool registry 后，
@@ -102,4 +106,3 @@ memhub publish              # 按你定义的出口发布到团队记忆库
 ```
 
 规范与对接文档：[docs/02-spec](https://github.com/zhiwuli0228/agent-memory-hub/tree/main/docs/02-spec) · [docs/03-usage](https://github.com/zhiwuli0228/agent-memory-hub/tree/main/docs/03-usage)
-

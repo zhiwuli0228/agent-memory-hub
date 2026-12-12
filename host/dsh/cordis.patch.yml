@@ -1,4 +1,14 @@
 # dsh-agent-memory-hub bundle patch: one host plugin row.
+#
+# INVARIANT: the row's `name` below MUST equal the package name of the
+# distribution that ships this file. DSH imports the plugin module by this
+# name, and it binds a package's client half only to the row whose specifier
+# is the bare package name — a mismatch fails the host import outright and
+# leaves the browser half unmounted. The upstream npm line
+# (`dsh-agent-memory-hub`) ships this file as-is; a renamed fork — e.g. the
+# internal @digitalview/dsh-agent-memory-hub — rewrites this line at packaging
+# time (scripts/publish-digitalview.mjs, which single-quotes the scoped value
+# because a YAML plain scalar cannot start with `@`).
 # Set `root` in DSH Settings → Plugins → Agent Memory Hub (plugin row Configure).
 # Empty means "not configured here" — the adapter resolves config.root →
 # $MEMHUB_ROOT → the nearest initialized hub at/above the host cwd → ~/mem-hub,

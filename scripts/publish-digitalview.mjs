@@ -49,6 +49,7 @@ const PACKAGES = [
     dir: 'host/dsh',
     outName: `${SCOPE}/dsh-agent-memory-hub`,
     files: ['dist', 'client.js', 'cordis.patch.yml', 'locale', 'README.md'],
+    selfPatch: true,
   },
 ]
 
@@ -111,6 +112,23 @@ for (const p of PACKAGES) {
   pkg.version = version
   pkg.publishConfig = { ...(pkg.publishConfig ?? {}), access: 'public', registry: WRITE_REGISTRY }
   writeFileSync(join(stageDir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
+  // scoped 包自引用改写：cordis.patch.yml 的行 name = 模块导入名，
+  // 必须跟随包名改写（DSH 按 name import，否则 ModuleNotFoundError）。
+  if (p.selfPatch) {
+    const ymlPath = join(stageDir, 'cordis.patch.yml')
+    const yml = readFileSync(ymlPath, 'utf8')
+    // 只改写活跃 YAML 行（6 空格缩进的 "- name:"），头部注释示例不动；
+    // 用「换行+缩进」锚定，避免误伤注释里的无 scope 示例。
+    // scoped 名以 @ 开头是 YAML 保留字符，纯量必须加单引号。
+    const from = `\n      name: ${pkg.name.replace(`${SCOPE}/`, '')}`
+    const to = `\n      name: '${p.outName}'`
+    const occurrences = yml.split(from).length - 1
+    if (occurrences !== 1) throw new Error(`cordis.patch.yml 中活跃行 '${from.trim()}' 出现 ${occurrences} 次（预期 1 次），请人工核对`)
+    const rewritten = yml.replace(from, to)
+    if (!/^      name: '@?[\w./-]+'$/m.test(rewritten)) throw new Error('cordis.patch.yml 改写后自检失败：name 行格式不符合预期')
+    writeFileSync(ymlPath, rewritten)
+    console.log(`    cordis.patch.yml: 活跃行 name 改写为 '${p.outName}'（YAML 单引号）`)
+  }
   console.log(`  ${p.outName} -> ${stageDir}`)
   // pack 清单核对（不落盘）
   const list = run(`npm pack --dry-run --json`, stageDir)

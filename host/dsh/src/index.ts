@@ -1,7 +1,8 @@
 import { execSync } from 'node:child_process'
 import * as hub from 'agent-memory-hub'
 import z from '@deepseek-ai/schemastery'
-import { isAbsolute } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import {
   PANEL_BASE_GLOBAL,
   describeHubState,
@@ -149,13 +150,31 @@ interface ConfigEditor {
   edit(
     entry: unknown,
     update: (current: Record<string, unknown>) => Record<string, unknown>,
-  ): Promise<unknown>
+): Promise<unknown>
+}
+
+/** This distribution's package name, read from our own package.json so a
+ *  renamed (scoped) install still finds its plugin row by name. The row id
+ *  from our own patch (`agent-memory-hub-dsh`) stays the primary match: it is
+ *  ours and stable across every distribution. */
+let cachedOwnName: string | undefined
+function ownPackageName(): string {
+  if (cachedOwnName === undefined) {
+    try {
+      // CJS bundle: __dirname is dist/; the package root sits one level up.
+      const parsed = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')) as { name?: unknown }
+      cachedOwnName = typeof parsed.name === 'string' ? parsed.name : ''
+    } catch {
+      cachedOwnName = ''
+    }
+  }
+  return cachedOwnName || 'dsh-agent-memory-hub'
 }
 
 async function updatePluginRoot(ctx: HostContext, to: string): Promise<void> {
   const editor = ctx.get?.('configEditor') as ConfigEditor | undefined
   const entry = ctx.fiber?.entry
-    ?? editor?.entries?.().find((candidate) => candidate.name === 'dsh-agent-memory-hub' || candidate.id === 'include:agent-memory-hub-dsh')
+    ?? editor?.entries?.().find((candidate) => candidate.id === 'include:agent-memory-hub-dsh' || candidate.name === ownPackageName())
   if (entry === undefined || editor === undefined) {
     throw new Error(
       `configEditor unavailable; set the plugin's root to ${to} in DSH Settings → Plugins`,

@@ -39,7 +39,19 @@ describe('dsh client surface (client.js)', () => {
 
   it('is a module-loader factory with a slots-only injection and cleanup-safe polling', () => {
     expect(src).toContain('window.__ModuleLoader__.load')
-    expect(src).toContain("id: 'dsh-agent-memory-hub'")
+    expect(src).toContain('id: MODULE_ID')
     expect(src).toContain("inject: ['slots']")
+  })
+
+  it('detects its package id from the loader URL instead of hardcoding it', () => {
+    // The client module system registers packages by package name and serves
+    // client.js from `plugins/??<package>/client.js`. A hard-coded id breaks
+    // every renamed (scoped) distribution with "loaded without registering …
+    // via __ModuleLoader__.load"; the row-config key must derive from the
+    // detected id too (`<package>#<row id>`).
+    expect(src).toContain('document.currentScript')
+    expect(src).toContain('client\\.js(?:[?&]|$)')
+    expect(src).toContain("return 'dsh-agent-memory-hub'")
+    expect(src).toContain('${MODULE_ID}#agent-memory-hub-dsh')
   })
 })

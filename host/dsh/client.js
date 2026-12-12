@@ -15,8 +15,28 @@
  * `globalThis.__MEMHUB_PANEL_BASE__` on every page render, because `panelPort`
  * is configurable. The literal below only covers a host that injects no row.
  */
+
+// Self-detect the package id the DSH client module system expects. The loader
+// runs this file as a classic <script src="…client.js"> whose URL carries the
+// owning package (`plugins/??<package>/client.js&rev=…`), and the boot graph
+// only accepts a registration under that package name — a hard-coded id breaks
+// every renamed distribution with "loaded without registering … via
+// __ModuleLoader__.load" (scoped forks, e.g. @digitalview/…). The row-config
+// key below derives from the same id (`<package>#<row id>`). Fall back to the
+// upstream unscoped name when the URL cannot be read.
+const MODULE_ID = (() => {
+  try {
+    const src = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || ''
+    const match = /plugins\/\?\?(.+?)\/client\.js(?:[?&]|$)/.exec(src)
+    if (match) return decodeURIComponent(match[1])
+  } catch {
+    // no readable URL in this execution transport — fall through
+  }
+  return 'dsh-agent-memory-hub'
+})()
+
 window.__ModuleLoader__.load({
-  id: 'dsh-agent-memory-hub',
+  id: MODULE_ID,
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -236,7 +256,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config',
-          key: 'dsh-agent-memory-hub#agent-memory-hub-dsh',
+          key: `${MODULE_ID}#agent-memory-hub-dsh`,
         }, ConfigCard))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
