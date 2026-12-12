@@ -11,6 +11,7 @@
 - **GitHub 原仓（上游来源，npm 发布渠道）**：<https://github.com/zhiwuli0228/agent-memory-hub>
 - **华为内源仓（本仓）**：<https://open.codehub.huawei.com/innersource/dv-plugin_G/agent-memory-hub>
 - 版权与全部提交署名均归属原作者 **zhiwuli0228**（lizhiwu），MIT 许可证不变；`package.json` 的 `repository` 元数据继续指向 GitHub 原仓。本仓包含两个交付物：通用跨宿主工具 `agent-memory-hub`（本仓根目录）与 DSH 包皮适配版 `dsh-agent-memory-hub`（`host/dsh/`）。
+- **内源 npm 包**（华为内网）：`@digitalview/agent-memory-hub`、`@digitalview/dsh-agent-memory-hub`。内源版本线从 **1.0.0** 起步（1.0.0 内容对应上游 npm 1.0.7），此后独立递增，与上游版本号不要求同步。安装：`npm i -g @digitalview/agent-memory-hub`（DSH 包为插件包，经 npm 安装后按 `host/dsh/README.md` 接入）；发布：`node scripts/publish-digitalview.mjs --version x.y.z`。
 
 ## It is
 
