@@ -4,6 +4,14 @@
 >
 > One local service. Every agent shares it. Claude Code, Codex, opencode, gemini-cli, DSH — anything that speaks MCP or a shell.
 
+## 来源注明（Innersource）
+
+本项目是作者**个人项目的自我内源化**：源码由本人开发并首发于个人 GitHub 仓库，2026-12-12 完整迁移至华为内源 CodeHub（保留全部提交历史与发布 tag）。
+
+- **GitHub 原仓（上游来源，npm 发布渠道）**：<https://github.com/zhiwuli0228/agent-memory-hub>
+- **华为内源仓（本仓）**：<https://open.codehub.huawei.com/innersource/dv-plugin_G/agent-memory-hub>
+- 版权与全部提交署名均归属原作者 **zhiwuli0228**（lizhiwu），MIT 许可证不变；`package.json` 的 `repository` 元数据继续指向 GitHub 原仓。本仓包含两个交付物：通用跨宿主工具 `agent-memory-hub`（本仓根目录）与 DSH 包皮适配版 `dsh-agent-memory-hub`（`host/dsh/`）。
+
 ## It is
 
 - **Local-first** — your memory lives in plain Markdown files you own (`knowledge/`), versioned in `history/`, git-friendly. No cloud required. No black-box database.
