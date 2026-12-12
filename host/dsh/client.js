@@ -16,28 +16,35 @@
  * is configurable. The literal below only covers a host that injects no row.
  */
 
-// Self-detect the package id the DSH client module system expects. The loader
-// runs this file as a classic <script src="…client.js"> whose URL carries the
-// owning package (`plugins/??<package>/client.js&rev=…`), and the boot graph
-// only accepts a registration under that package name — a hard-coded id breaks
-// every renamed distribution with "loaded without registering … via
-// __ModuleLoader__.load" (scoped forks, e.g. @digitalview/…). The row-config
-// key below derives from the same id (`<package>#<row id>`). Fall back to the
-// upstream unscoped name when the URL cannot be read.
-const MODULE_ID = (() => {
-  try {
-    const src = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || ''
-    const match = /plugins\/\?\?(.+?)\/client\.js(?:[?&]|$)/.exec(src)
-    if (match) return decodeURIComponent(match[1])
-  } catch {
-    // no readable URL in this execution transport — fall through
+// Package-id registration set. The DSH client module system registers every
+// bundle under its PACKAGE name and the boot graph imports each plugin row by
+// that name — one hard-coded id breaks every renamed distribution (the row's
+// import finds no factory: "loaded without registering … via
+// __ModuleLoader__.load"). There is no reliable runtime way to learn the id
+// (document.currentScript is unavailable in the shipped transports), so this
+// bundle registers itself under every name a distribution uses. An extra id is
+// inert: no graph row references it, so its factory never materializes. A
+// missing id is fatal. A renamed fork adds its package name to this list.
+const ROW_ID = 'agent-memory-hub-dsh'
+const MODULE_IDS = [
+  'dsh-agent-memory-hub',
+  '@digitalview/dsh-agent-memory-hub',
+]
+// Best effort for forks: the loader serves this file from a URL that carries
+// the owning package (`…/plugins/??<package>/client.js&rev=…`) whenever the
+// page transport exposes document.currentScript.
+try {
+  const src = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || ''
+  const match = /plugins\/\?\?(.+?)\/client\.js(?:[?&]|$)/.exec(src)
+  if (match) {
+    const fromUrl = decodeURIComponent(match[1])
+    if (!MODULE_IDS.includes(fromUrl)) MODULE_IDS.push(fromUrl)
   }
-  return 'dsh-agent-memory-hub'
-})()
+} catch {
+  // no readable URL in this execution transport
+}
 
-window.__ModuleLoader__.load({
-  id: MODULE_ID,
-  factory(require) {
+function pluginFactory(require) {
     const React = require('react')
     const h = React.createElement
     const PANEL_ID = 'agent-memory-hub-panel'
@@ -254,10 +261,16 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
-          name: 'plugins.row.config',
-          key: `${MODULE_ID}#agent-memory-hub-dsh`,
-        }, ConfigCard))
+        // One entry per candidate package name: the Plugins page keys the row
+        // config by `<package>#<row id>` computed from the bundle inventory,
+        // so only the key of the actually-installed distribution is claimed;
+        // the others sit unclaimed and render nowhere.
+        for (const id of MODULE_IDS) {
+          ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+            name: 'plugins.row.config',
+            key: `${id}#${ROW_ID}`,
+          }, ConfigCard))
+        }
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,
@@ -271,5 +284,14 @@ window.__ModuleLoader__.load({
         }, Panel))
       },
     }
-  },
-})
+}
+
+for (const id of MODULE_IDS) {
+  try {
+    window.__ModuleLoader__.load({ id, factory: pluginFactory })
+  } catch {
+    // duplicate factory registration: an earlier execution of this same
+    // bundle source (initial batch + per-row fallback share one file)
+    // already registered it; keep registering the remaining ids
+  }
+}

@@ -14,9 +14,7 @@ install_bundle dsh-agent-memory-hub
 插件首次激活时会自己建一个（默认 `~/mem-hub`），并把侧栏「记忆中枢」面板的数据源
 （`127.0.0.1:7777`）一起启动。
 
-改名（scoped）发行版——如内网 `@digitalview/dsh-agent-memory-hub`——同样安装：client 半会从
-loader URL 自探测包名（模块 id 与 `plugins.row.config` 键随包名自适应），发包脚本同步改写补丁行
-`name`（见 `scripts/publish-digitalview.mjs`）；两者缺一，浏览器半侧都会挂不上。
+改名（scoped）发行版——如内网 `@digitalview/dsh-agent-memory-hub`——同样安装：client 半在**发行名集合**下注册（上游名 + 内网名都注册，`__ModuleLoader__.load` 的重复注册会被吞掉；boot 图按行包名命中其一即可，多余 id 无行引用、永不物化），`plugins.row.config` 键按候选包名各注册一份；发包脚本同步改写补丁行 `name`（见 `scripts/publish-digitalview.mjs`）。改名 fork 需把新包名加进 `client.js` 的 `MODULE_IDS` 列表。
 
 ## 兼容性
 
