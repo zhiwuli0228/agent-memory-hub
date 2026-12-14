@@ -1,0 +1,18 @@
+host/dsh/README.md
+  h_119ac90e75796c 21,24-27
+host/dsh/package-lock.json
+  h_119ac90e75796c 3,9,20,25
+host/dsh/package.json
+  h_119ac90e75796c 3,37,83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "c00ab5a8dbed4bc576645c244c8db26f9a3adfda",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
