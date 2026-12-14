@@ -1,0 +1,14 @@
+README.md
+  h_119ac90e75796c 7-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "ce45d29b7d0962d9d0148b509a0b1bae71c4d6a9",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}

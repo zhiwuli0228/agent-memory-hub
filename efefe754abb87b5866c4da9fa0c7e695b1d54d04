@@ -1,0 +1,16 @@
+README.md
+  h_119ac90e75796c 14
+scripts/publish-digitalview.mjs
+  h_119ac90e75796c 1-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "efefe754abb87b5866c4da9fa0c7e695b1d54d04",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
