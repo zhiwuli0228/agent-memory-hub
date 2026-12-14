@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-memory-hub",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Memory hub for DeepSeek Harness (DSH): human-approved long-term memory with local-first search, proposal/Approval workflow, citations and journaling. Thin host adapter — all logic lives in agent-memory-hub core; also ships as a standalone MCP server / CLI for OpenCode, Claude Code and any MCP host.",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -34,7 +34,7 @@
   },
   "engines": {
     "node": ">=22.0.0",
-    "dsh": ">=0.2.0-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.0-rc.1 <0.4.0"
   },
   "keywords": [
     "deepseek-harness",
@@ -80,7 +80,7 @@
       "client"
     ],
     "compatibility": {
-      "dsh": ">=0.2.0-rc.1 <0.3.0-0",
+      "dsh": ">=0.2.0-rc.1 <0.4.0",
       "node": ">=22"
     },
     "permissions": {}

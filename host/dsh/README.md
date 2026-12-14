@@ -18,10 +18,13 @@ install_bundle dsh-agent-memory-hub
 
 ## 兼容性
 
-- DSH `>=0.2.0-rc.1 <0.3.0-0`，**含 `0.2.3-alpha`**：alpha 把工具执行器改成 tool registry 后，
+- DSH `>=0.2.0-rc.1 <0.4.0`，**含 `0.2.3-alpha` 与 `0.3.0-rc.1`**：alpha 把工具执行器改成 tool registry 后，
   `ctx.tools.get()` 在 root 选择前会抛 `TOOL_REGISTRY_UNAVAILABLE`；0.1.93 起把这次查询失败
   当作"冲突状态未知"处理，照常注册 9 个工具，不再让整个插件行加载失败。
-- 同一份构建同时兼容 `0.2.2-rc.5` 与 `0.2.3-alpha.3`，行为不变；不需要为 alpha 单独装包。
+- 同一份构建同时兼容 `0.2.2-rc.5`、`0.2.3-alpha.3` 与 `0.3.0-rc.1`（React 19 客户端运行时），
+  行为不变；不需要为各版本单独装包。客户端半边只用稳定的 React API
+  （`createElement` + hooks，运行时从模块表 `require('react')`），不打包 React 副本，
+  因此同时兼容 React 18（0.2.2-）与 React 19（0.2.3-alpha.2+）宿主。
 
 ## 配置（明确设置记忆根目录）
 
