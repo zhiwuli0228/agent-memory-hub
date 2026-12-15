@@ -1,0 +1,14 @@
+host/dsh/client.js
+  h_119ac90e75796c 28-39,310-311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "288d5191eb02a67aa4bac83bda5b6514632bace3",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
