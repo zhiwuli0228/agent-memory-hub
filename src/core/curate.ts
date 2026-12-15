@@ -186,9 +186,53 @@ export function analyzeCurate(root: string, options: CurateOptions = {}): Curate
       }
     }
   }
+  const duplicates: CurateRow[] = []
+  const merges: CurateRow[] = []
+  const aging: CurateRow[] = []
+  const fresh: CurateRow[] = []
   const entryMerges: EntryMergeGroup[] = []
   for (const group of clusters) {
     if (group.length < 2) continue
+    // B2 (PRO-001239): absorption check BEFORE a cluster becomes a merge
+    // worklist item. Entry A absorbing entry B (A's derived_from cites B, or
+    // A's summary names B while tagged merged/distilled) with B still
+    // accepted means a previous distill round upgraded A without retiring B.
+    // Feeding such a cluster to the distill model re-distills already-
+    // absorbed content and — same title — collides with the absorber at
+    // approval (RUN-20261214200021 produced exactly that). Route absorbed
+    // clusters to the duplicate list as a retire suggestion instead of an
+    // entry-merge group.
+    const citesId = (entry: KnowledgeEntry, id: string): boolean => {
+      const fm = entry.frontmatter
+      if (String(fm.extra['derived_from'] ?? '').split(/\s+/).includes(id)) return true
+      const tagged = (fm.tags ?? []).some((t) => t === 'merged' || t === 'distilled')
+      return tagged && fm.summary.includes(id)
+    }
+    const absorbedPairs: Array<{ absorber: string; absorbed: string; absorberTitle: string; absorbedTitle: string }> = []
+    for (const x of group) {
+      for (const y of group) {
+        if (x === y) continue
+        const xId = x.entry.frontmatter.id
+        const yId = y.entry.frontmatter.id
+        // One-directional absorption only: mutual citations ("详见 XX") are
+        // cross-references, not absorb-and-retire relationships.
+        if (citesId(x.entry, yId) && !citesId(y.entry, xId) && !absorbedPairs.some((p) => p.absorbed === yId)) {
+          absorbedPairs.push({ absorber: xId, absorbed: yId, absorberTitle: x.entry.frontmatter.title, absorbedTitle: y.entry.frontmatter.title })
+        }
+      }
+    }
+    if (absorbedPairs.length > 0) {
+      for (const pair of absorbedPairs) {
+        duplicates.push({
+          kind: 'duplicate',
+          knowledgeId: pair.absorbed,
+          title: `${pair.absorbedTitle} → 已并入 ${pair.absorber}`,
+          reason: `内容已被 ${pair.absorber} 吸收（其 derived_from/summary 引用本条 id）但本条仍 accepted —— 同一内容两处检索命中`,
+          suggestedAction: `直接 deprecate ${pair.absorbed}（内容已在 ${pair.absorber} 中）；勿再生成合并稿提案，否则会同标题撞吸收方（PRO-001239 教训）`,
+        })
+      }
+      continue
+    }
     let pairSum = 0
     let pairCount = 0
     for (let i = 0; i < group.length; i += 1) {
@@ -205,11 +249,6 @@ export function analyzeCurate(root: string, options: CurateOptions = {}): Curate
     })
   }  entryMerges.sort((a, b) => b.similarity - a.similarity || b.ids.length - a.ids.length)
   entryMerges.splice(50)
-
-  const duplicates: CurateRow[] = []
-  const merges: CurateRow[] = []
-  const aging: CurateRow[] = []
-  const fresh: CurateRow[] = []
 
   // ── Pass 1: entry-level aging review — runs REGARDLESS of proposals.
   // (Stale/expiring knowledge needs review even in a quiet week.)

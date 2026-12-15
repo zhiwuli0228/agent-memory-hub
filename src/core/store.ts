@@ -259,6 +259,7 @@ export function commitKnowledge(
         throw new HubError(ErrorCode.E_CONFLICT, `an accepted entry with the same title exists: ${conflict.frontmatter.id}`, {
           existingId: conflict.frontmatter.id,
           existingTitle: conflict.frontmatter.title,
+          hint: '冗余提案请直接 reject；若为对同标题条目的再提炼（re-extract），携带 supersedes 字段重提——批准时会升级该条目版本而不是新建',
         })
       }
     }
@@ -467,7 +468,20 @@ export function commitProposal(
       : typeof rawBase === 'string' && rawBase !== '' && Number.isFinite(Number(rawBase))
         ? Number(rawBase)
         : undefined
-  const targetId = effectiveOriginId ?? supersedesTarget
+  let targetId = effectiveOriginId ?? supersedesTarget
+  // B1 (PRO-001239): a distilled proposal may re-extract one of its OWN
+  // distilled_from sources — same title, no `supersedes` field. The create
+  // path runs findTitleConflict BEFORE the sources retire (retirement happens
+  // after the commit), so approving such a proposal hard-failed with
+  // E_CONFLICT. When the colliding accepted entry is itself a distilled_from
+  // source this is a re-extraction: bump THAT entry (identity stays stable,
+  // version bumps, ledger records supersedes) instead of create-then-conflict.
+  if (targetId === undefined && distilledFrom.length > 0) {
+    const conflict = findTitleConflict(root, proposal.frontmatter.title)
+    if (conflict !== null && distilledFrom.includes(conflict.frontmatter.id)) {
+      targetId = conflict.frontmatter.id
+    }
+  }
   let targetExists = false
   if (targetId !== undefined && effectiveOriginId === undefined) {
     try {

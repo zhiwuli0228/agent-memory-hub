@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { appendLedger, ledgerPath, readLedger, readSequences, writeSequences } from '../src/core/ledger.js'
 import {
   commitKnowledge,
+  commitProposal,
   createProposal,
   deprecateEntry,
   findTitleConflict,
@@ -129,5 +130,72 @@ describe('store: pending proposals', () => {
     expect(entry.id).toBe('DEC-000001')
     const second = createProposal(root, { ...baseInput, title: '写锁改为租约（第二版）', summary: '另一个独立提案的摘要。' }, helpers)
     expect(second.id).toBe('PRO-000002')
+  })
+})
+
+describe('store: distilled proposal approval (B1 same-title re-extract upgrade)', () => {
+  it('bumps the same-title distilled_from source instead of conflicting (PRO-001239)', () => {
+    const { root, helpers } = tempHub()
+    // Absorber A (v1) — same title as the upcoming distilled proposal.
+    const a = commitKnowledge(root, { ...baseInput, title: 'Skill 交付体系', summary: 'A 正文摘要。' }, helpers)
+    // Second source B — must be retired on approval.
+    const b = commitKnowledge(root, { ...baseInput, title: '补充来源 B', summary: 'B 的内容。' }, helpers)
+    // PRO-001239 shape: no supersedes field, distilled_from = [A, B], origin
+    // distill. A different workspace keeps createProposal's scope-scoped
+    // >=0.9 auto-supersedes out of the way so the proposal truly carries no
+    // supersedes; the approval-time title check is global, exactly like the
+    // real incident.
+    const proposal = createProposal(
+      root,
+      {
+        ...baseInput,
+        title: 'Skill 交付体系',
+        summary: '合并去重稿摘要。',
+        scope: { level: 'project', workspaceId: 'other' },
+        distilledFrom: [a.id, b.id],
+        origin: 'distill',
+        originId: 'RUN-20260101000000-test',
+        sourceRefs: ['evidence:1'],
+      },
+      helpers,
+    )
+    expect(proposal.autoSupersedes).toBeUndefined()
+    const pending = listProposals(root).find((p) => p.id === proposal.id)
+    expect(pending).toBeDefined()
+    const result = commitProposal(root, pending!, helpers)
+    // B1: A is bumped in place (identity stable), never a conflicting create.
+    expect(result.knowledgeId).toBe(a.id)
+    expect(result.version).toBe(2)
+    expect(result.superseded).toBe(a.id)
+    expect(getEntry(root, a.id).frontmatter.version).toBe(2)
+    // B is retired by distill (A excluded as the bump target).
+    expect(getEntry(root, b.id).frontmatter.status).toBe('deprecated')
+    expect(listProposals(root)).toHaveLength(0)
+  })
+
+  it('still conflicts (with hint) for a same-title proposal that is not a distill re-extract', () => {
+    const { root, helpers } = tempHub()
+    const a = commitKnowledge(root, { ...baseInput, title: '独立条目', summary: '与提案无关。' }, helpers)
+    // Plain proposal (no origin): createProposal's distill title gate does
+    // not apply, and the different workspace avoids the >=0.9 auto-supersedes,
+    // so approval hits findTitleConflict — which must now carry a hint.
+    const proposal = createProposal(
+      root,
+      { ...baseInput, title: '独立条目', summary: '撞标题的普通提案。', scope: { level: 'project', workspaceId: 'other' } },
+      helpers,
+    )
+    const pending = listProposals(root).find((p) => p.id === proposal.id)
+    expect(pending).toBeDefined()
+    try {
+      commitProposal(root, pending!, helpers)
+      expect.unreachable('commitProposal should have thrown')
+    } catch (err) {
+      const hubErr = err as { code?: string; message?: string; details?: Record<string, unknown> }
+      expect(hubErr.code).toBe('E_CONFLICT')
+      expect(hubErr.message).toMatch(/same title exists/)
+      expect(hubErr.details?.['existingId']).toBe(a.id)
+      expect(String(hubErr.details?.['hint'])).toContain('supersedes')
+    }
+    expect(getEntry(root, a.id).frontmatter.version).toBe(1)
   })
 })

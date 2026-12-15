@@ -90,6 +90,30 @@ describe('analyzeCurate', () => {
     expect(report.aging.some((r) => r.knowledgeId === entry.id)).toBe(true)
   })
 
+  it('routes an absorbed cluster to a deprecate suggestion instead of an entry merge (PRO-001239)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'amh-cur5-'))
+    const h = setup(root)
+    // B — the source whose content A already absorbed (still accepted: the
+    // previous distill round upgraded A without retiring B).
+    const b = commitKnowledge(root, {
+      type: 'process', title: '迁移五项裁定基线', summary: 'pm-ops-briefing 迁移的五项裁定与适配方案基线', scope: { level: 'global' }, tags: ['pm-ops-briefing', 'migration'], body: '五项裁定 ten rulings migration case baseline', actor: 'test',
+    }, h)
+    // A — absorber: summary names B's id while tagged merged (the exact shape
+    // of PRC-000070 v2 after it absorbed PRC-000074).
+    const a = commitKnowledge(root, {
+      type: 'process', title: '迁移五项裁定体系（吸收稿）', summary: `完整交付体系，已吸收 ${b.id} 的迁移案例`, scope: { level: 'global' }, tags: ['pm-ops-briefing', 'migration', 'merged'], body: '五项裁定 ten rulings migration case absorbed into the system', actor: 'test',
+    }, h)
+    const report = analyzeCurate(root)
+    // The absorbed cluster never becomes a distill merge worklist item —
+    // otherwise the distill model re-distills absorbed content and collides
+    // with the absorber's title at approval.
+    expect(report.entryMerges.find((g) => g.ids.includes(a.id) && g.ids.includes(b.id))).toBeUndefined()
+    const row = report.duplicates.find((r) => r.knowledgeId === b.id)
+    expect(row).toBeDefined()
+    expect(row?.suggestedAction).toContain('deprecate')
+    expect(row?.suggestedAction).toContain(b.id)
+  })
+
   it('writes a persisted report file under reports/ via the CLI', async () => {
     const root = mkdtempSync(join(tmpdir(), 'amh-cur4-'))
     setup(root)
