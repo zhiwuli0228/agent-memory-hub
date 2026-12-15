@@ -1,0 +1,24 @@
+package-lock.json
+  h_119ac90e75796c 3,9
+package.json
+  h_119ac90e75796c 3
+src/core/curate.ts
+  h_119ac90e75796c 189-192,196-235
+src/core/store.ts
+  h_119ac90e75796c 262,471-484
+tests/curate.test.ts
+  h_119ac90e75796c 93-116
+tests/store.test.ts
+  h_119ac90e75796c 8,135-201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "ab7d8685bc664cdd6813ec9a9263e2faa3f5490c",
+  "prompts": {},
+  "humans": {
+    "h_119ac90e75796c": {
+      "author": "lizhiwu <lizhiwu4@huawei.com>"
+    }
+  }
+}
