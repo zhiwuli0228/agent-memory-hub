@@ -25,6 +25,18 @@
 // bundle registers itself under every name a distribution uses. An extra id is
 // inert: no graph row references it, so its factory never materializes. A
 // missing id is fatal. A renamed fork adds its package name to this list.
+// Re-entrancy wrap: DSH re-executes this file as a plain <script> in the SAME
+// page global on HMR reloads (plugin enable/disable replay). Top-level
+// const/function declarations are hoisted into the page's global lexical
+// environment on the first execution; a second execution then fails at script
+// declaration time with "Identifier 'ROW_ID' has already been declared" — a
+// whole-script SyntaxError that the try/catch around the load calls below can
+// never intercept (it fires before any statement runs). The page then reports
+// "loaded without registering … via __ModuleLoader__.load". Wrapping every
+// declaration in an IIFE gives each execution a fresh function scope, so a
+// replay reaches __ModuleLoader__.load and the duplicate-registration catch
+// below handles the "already registered" case as designed.
+;(() => {
 const ROW_ID = 'agent-memory-hub-dsh'
 const MODULE_IDS = [
   'dsh-agent-memory-hub',
@@ -295,3 +307,5 @@ for (const id of MODULE_IDS) {
     // already registered it; keep registering the remaining ids
   }
 }
+})()
+// end re-entrancy wrap
